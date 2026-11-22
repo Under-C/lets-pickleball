@@ -151,6 +151,19 @@ $nav.addEventListener("click", (e) => {
 });
 
 // ---------- 登入 ----------
+// 從網址取得群組 ID：一般情況是 ?g=，保險起見也看 liff.state（LIFF 轉址還沒還原時）
+function groupFromUrl() {
+  const p = new URLSearchParams(location.search);
+  if (p.get("g")) return p.get("g");
+  const st = p.get("liff.state");
+  if (st) {
+    const q = st.includes("?") ? st.slice(st.indexOf("?") + 1) : st;
+    return new URLSearchParams(q).get("g");
+  }
+  return null;
+}
+const PENDING_KEY = "pendingGroup";
+
 async function main() {
   try {
     await liff.init({ liffId: LIFF_ID });
@@ -162,6 +175,9 @@ async function main() {
   $nav.classList.remove("hidden");
 
   // 沒登入（通常是用一般瀏覽器開啟）：顯示歡迎頁，由使用者自己按登入
+  // 先把群組 ID 記起來，登入轉址回來後就算網址參數不見了也能綁定
+  const gBefore = groupFromUrl();
+  if (gBefore) { try { localStorage.setItem(PENDING_KEY, gBefore); } catch {} }
   if (!liff.isLoggedIn()) {
     render();
     return;
@@ -180,12 +196,21 @@ async function main() {
   call("refreshProfile", { accessToken: liff.getAccessToken() }).catch((e) => console.warn("refreshProfile", e.message));
 
   // 從群組字卡點進來（網址帶 g=群組ID）：加入該群組並預設選它
-  const url = new URL(location.href);
-  const linkG = url.searchParams.get("g");
+  let linkG = groupFromUrl();
+  if (!linkG) { try { linkG = localStorage.getItem(PENDING_KEY); } catch {} }
   if (linkG) {
-    try { await call("linkGroup", { groupId: linkG }); S.selGroup = linkG; try { localStorage.setItem("selGroup", linkG); } catch {} } catch {}
-    url.searchParams.delete("g");
-    history.replaceState(null, "", url);
+    try {
+      const r = await call("linkGroup", { groupId: linkG });
+      S.selGroup = linkG;
+      try { localStorage.setItem("selGroup", linkG); } catch {}
+      if (r && r.joined) toast(`已加入「${r.name}」，可以看到這個群組的揪團了`);
+    } catch (e) {
+      console.warn("linkGroup failed", e);
+      toast(`⚠️ 無法連結群組：${e.message}`);
+    }
+    try { localStorage.removeItem(PENDING_KEY); } catch {}
+    const url = new URL(location.href);
+    if (url.searchParams.has("g")) { url.searchParams.delete("g"); history.replaceState(null, "", url); }
   }
 
   onSnapshot(doc(db, "users", S.uid), (snap) => {
@@ -820,6 +845,12 @@ function updateAdminMembers() {
   const infoHtml = my.admin
     ? `<div style="display:flex;gap:6px"><input id="groupNameInput" maxlength="30" value="${esc(g?.name || "")}" placeholder="群組顯示名稱"><button type="button" class="small primary" data-act="renameGroup" style="white-space:nowrap">改名</button></div>
        <p class="muted">LINE 群組名稱：${esc(g?.lineName || "（無）")}｜成員 ${(g?.members || []).length} 人</p>
+       <div style="display:flex;gap:6px;align-items:center">
+         <label class="muted" style="white-space:nowrap" for="listLimitSel">群組輸入「揪團」顯示</label>
+         <select id="listLimitSel" style="width:auto">${Array.from({ length: 10 }, (_, i) => i + 1).map((n) =>
+           `<option value="${n}" ${n === (g?.listLimit || 5) ? "selected" : ""}>${n} 場</option>`).join("")}</select>
+         <button type="button" class="small primary" data-act="saveListLimit" style="white-space:nowrap">儲存</button>
+       </div>
        ${g?.active === false && isSuper() ? `<p class="muted">Bot 已離開這個群組。重新把 Bot 加回同一個群組會自動恢復；不需要的話可以刪除。</p>
        <button type="button" class="small danger" data-act="deleteGroup">刪除這個群組（含所有揪團）</button>` : ""}`
     : `<p class="muted">成員 ${(g?.members || []).length} 人</p>`;
@@ -972,6 +1003,14 @@ $app.addEventListener("click", async (e) => {
         toast(`已刪除群組與 ${r.deletedEvents} 場揪團`);
         delete S.groupMembers[S.memberGroup];
         S.memberGroup = "";
+      });
+      break;
+    }
+    case "saveListLimit": {
+      const n = Number(document.getElementById("listLimitSel").value);
+      await busy(async () => {
+        await call("adminSetGroupSettings", { groupId: S.memberGroup, listLimit: n });
+        toast(`已設定：群組輸入「揪團」顯示 ${n} 場`);
       });
       break;
     }

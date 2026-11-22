@@ -139,9 +139,31 @@ exports.linkGroup = onCall(async (req) => {
   const uid = requireAuth(req);
   const gid = cleanStr(req.data.groupId, 80);
   const group = await core.getGroup(gid);
-  if (!group || !group.active) throw new HttpsError("not-found", "找不到這個群組");
+  if (!group) {
+    console.warn("linkGroup: group not found", { uid, gid });
+    throw new HttpsError("not-found", "找不到這個群組，請在群組裡輸入「揪團」後再從字卡點進來");
+  }
+  if (group.active === false) {
+    console.warn("linkGroup: bot left group", { uid, gid });
+    throw new HttpsError("failed-precondition", "打球啦已經不在這個群組裡了");
+  }
+  const joined = !(group.members || []).includes(uid);
   await core.ensureMember(gid, uid, group);
-  return { name: group.name };
+  return { name: group.name, joined };
+});
+
+// 群組設定（群組管理員）：群組裡輸入「揪團」時顯示幾筆
+const LIST_LIMIT_DEFAULT = 5;
+const LIST_LIMIT_MAX = 10; // LINE 輪播最多 12 張，保留餘裕
+exports.adminSetGroupSettings = onCall(async (req) => {
+  const gid = cleanStr(req.data.groupId, 80);
+  await requireGroupPerm(req, gid, ["admin"]);
+  const n = Number(req.data.listLimit);
+  if (!Number.isInteger(n) || n < 1 || n > LIST_LIMIT_MAX) {
+    throw new HttpsError("invalid-argument", `顯示筆數需為 1–${LIST_LIMIT_MAX}`);
+  }
+  await db().doc(`groups/${gid}`).update({ listLimit: n });
+  return { listLimit: n };
 });
 
 // ---------- 一般用戶：報名 / 取消 ----------
@@ -393,7 +415,7 @@ async function handleLineEvent(ev) {
   if (ev.type === "join" && gid) {
     const summary = ev.source.type === "group" ? await line.getGroupSummary(gid, token) : { name: "", pictureUrl: "" };
     await core.registerGroup({ gid, type: ev.source.type, name: summary.name, pictureUrl: summary.pictureUrl });
-    await sayText("大家好！我是打球啦 🎉\n在群組輸入「揪團」就能查看近期場次並報名。\n輸入「教學」可以看使用說明。");
+    await sayText(`大家好！我是打球啦 🎉\n在群組輸入「揪團」就能查看近期場次並報名。\n輸入「教學」可以看使用說明。\n\n揪團網站（點進去會自動加入這個群組）：\nhttps://liff.line.me/${liffId}?g=${encodeURIComponent(gid)}`);
     return;
   }
   // Bot 離開群組
@@ -436,7 +458,8 @@ async function handleLineEvent(ev) {
     if (LIST_KEYWORDS.includes(msg)) {
       let list;
       if (gid) {
-        list = (await core.upcomingEvents(gid, 5)).map((e) => ({ ...e, groupName: group && group.name }));
+        const limit = Math.min(Math.max(Number(group && group.listLimit) || LIST_LIMIT_DEFAULT, 1), LIST_LIMIT_MAX);
+        list = (await core.upcomingEvents(gid, limit)).map((e) => ({ ...e, groupName: group && group.name }));
       } else if (userId) {
         // 一對一聊天：顯示使用者所在所有群組的揪團，並標示群組名稱
         const groups = await core.groupsOfUser(userId);
