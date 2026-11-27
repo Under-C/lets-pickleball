@@ -8,7 +8,7 @@ const { defineSecret, defineString } = require("firebase-functions/params");
 
 const core = require("./src/core");
 const line = require("./src/line");
-const { eventsCarousel, eventMessage, confirmMessage, createPreviewMessage, matchPickMessage, scoreConfirmMessage, resultsMessage } = require("./src/flex");
+const { eventsCarousel, eventMessage, confirmMessage, createPreviewMessage, matchPickMessage, scoreConfirmMessage, resultsMessage, matchInfoMessage } = require("./src/flex");
 const { parseCreateCommand, FORMAT_HELP } = require("./src/command");
 const { fmtRange, fmtDate, dayKey, taipeiMidnight, taipeiYMD } = require("./src/time");
 const match = require("./src/match");
@@ -28,6 +28,8 @@ const SITE_URL = defineString("SITE_URL"); // 網站網址，字卡圖示從這�
 const LIST_KEYWORDS = ["揪團", "報名", "場次", "打球"];
 const HELP_KEYWORDS = ["教學", "說明", "help"];
 const SCORE_KEYWORDS = ["比分", "計分", "記分", "輸入比分"];
+const ROSTER_KEYWORDS = ["參賽名單", "比賽名單", "出賽名單"];
+const SCHEDULE_KEYWORDS = ["賽程", "對戰表", "比賽賽程"];
 const PUBLISH_RE = /^發[佈布]結果\s*(?:(\d{1,2})\s*[\/／.月-]\s*(\d{1,2})\s*日?)?$/; // 發布結果、發布結果 11/18（也接受「發佈」）
 const SCORE_RE = /^(\d{1,2})\s*[-:：比 ]\s*(\d{1,2})$/; // 11-7、11:7、11比7
 
@@ -518,6 +520,10 @@ async function handleLineEvent(ev) {
       else await handlePublish(ev, gid, group, pm[1] ? { m: Number(pm[1]), d: Number(pm[2]) } : null, sayText, liffId, iconUrl, token);
       return;
     }
+    if (ROSTER_KEYWORDS.includes(msg) || SCHEDULE_KEYWORDS.includes(msg)) {
+      await handleMatchInfo(ev, ROSTER_KEYWORDS.includes(msg) ? "roster" : "schedule", gid, userId, sayText, liffId, iconUrl, token);
+      return;
+    }
     // 比賽比分：私訊或群組都可以（群組只列出這個群組的場次）
     if (userId && SCORE_KEYWORDS.includes(msg)) {
       await handleScoreStart(ev, userId, gid, sayText, liffId, token);
@@ -970,4 +976,46 @@ async function handlePublish(ev, gid, group, date, sayText, liffId, iconUrl, tok
   shown = cards.reduce((n, b) => n + b.length, 0);
   if (shown < items.length) t += `\n\n※ 當天比賽較多，卡片只顯示前 ${shown} 場，其餘請到網站查看`;
   await line.reply(ev.replyToken, [{ type: "text", text: t }, ...cards.map((b) => resultsMessage(b, liffId, iconUrl, `${label} 比賽結果`))], token);
+}
+
+// ---------- 比賽模式：參賽名單／賽程 ----------
+// 群組：這個群組的比賽；私訊：自己所在群組的比賽
+// 優先順序：比賽中 → 準備中（開打時間近的優先）；都沒有時顯示今天已結束的
+async function handleMatchInfo(ev, kind, gid, userId, sayText, liffId, iconUrl, token) {
+  let gids;
+  if (gid) gids = [gid];
+  else if (userId) gids = (await core.groupsOfUser(userId)).filter((g) => g.active !== false).map((g) => g.id);
+  else return;
+  if (!gids.length) { await sayText("你還沒有加入任何群組"); return; }
+  const now = Date.now();
+  const from = Timestamp.fromMillis(now - 2 * core.DAY_MS);
+  const to = Timestamp.fromMillis(now + 14 * core.DAY_MS);
+  const evs = [];
+  for (let i = 0; i < gids.length; i += 30) {
+    const chunk = gids.slice(i, i + 30);
+    const snap = await db().collection("events").where("groupId", chunk.length === 1 ? "==" : "in", chunk.length === 1 ? chunk[0] : chunk)
+      .where("startAt", ">=", from).where("startAt", "<=", to).get();
+    for (const d of snap.docs) { const e = { id: d.id, ...d.data() }; if (e.match) evs.push(e); }
+  }
+  const rank = { running: 0, setup: 1 };
+  let list = evs.filter((e) => e.match.status in rank)
+    .sort((a, b) => rank[a.match.status] - rank[b.match.status] || a.startAt.toMillis() - b.startAt.toMillis());
+  if (!list.length) {
+    const today = dayKey(now);
+    list = evs.filter((e) => e.match.status === "ended" && dayKey(e.startAt.toMillis()) === today);
+  }
+  if (!list.length) {
+    await sayText("目前沒有進行中或準備中的比賽。\n主揪可以在網站「我的 → 我管理的揪團」開啟比賽模式；已結束的比賽請輸入「發布結果」。");
+    return;
+  }
+  list = list.slice(0, 6);
+  const items = list.map((e) => ({ ev: e, when: fmtRange(e.startAt.toMillis(), e.endAt.toMillis()) }));
+  // 卡片太大（約 50KB 上限）時減少比賽數
+  let n = items.length;
+  let msg = matchInfoMessage(kind, items, liffId, iconUrl);
+  while (n > 1 && Buffer.byteLength(JSON.stringify(msg)) > 45000) {
+    n -= 1;
+    msg = matchInfoMessage(kind, items.slice(0, n), liffId, iconUrl);
+  }
+  await line.reply(ev.replyToken, msg, token);
 }
