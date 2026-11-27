@@ -14,7 +14,7 @@ const call = (name, data) => httpsCallable(fns, name)(data).then((r) => r.data);
 
 const DAY = 24 * 60 * 60 * 1000;
 const WD = ["日", "一", "二", "三", "四", "五", "六"];
-const VIEWS = ["home", "my", "help", "admin"]; // 行事曆已併入「揪團」頁的分頁
+const VIEWS = ["home", "my", "help", "admin", "match"]; // 行事曆已併入「揪團」頁的分頁；match = 比賽頁（不在底部選單）
 
 const S = {
   loggedIn: false,
@@ -27,7 +27,11 @@ const S = {
   calMonth: startOfMonth(new Date()),
   calSel: dayKey(Date.now()),
   adminTab: "members",
-  manageSub: "up",       // 我管理的揪團：up 即將到來 / past 已結束
+  manageSub: "up",
+  matchId: new URLSearchParams(location.search).get("e") || "", // 比賽頁：揪團 ID
+  mFormOpen: false,      // 比賽頁：是否顯示設定表單
+  mForm: null,           // 比賽頁：設定表單內容
+  scoreOpen: "",         // 比賽頁：正在輸入比分的場次       // 我管理的揪團：up 即將到來 / past 已結束
   homeTab: "list",       // 揪團頁分頁：list 近期揪團 / calendar 行事曆
   myTab: "joined",       // 我的頁分頁：joined 我的報名 / manage 我管理的揪團
   openEntries: new Set(),
@@ -137,6 +141,7 @@ function getView() {
   const v = p.get("view");
   if (v === "calendar" || p.get("tab") === "calendar") S.homeTab = "calendar"; // 相容舊字卡
   if (v === "calendar") return "home";
+  if (v === "match" && !p.get("e")) return "home";
   return VIEWS.includes(v) ? v : "home";
 }
 // 切換頁內分頁時同步網址（重新整理後停在同一個分頁）
@@ -149,6 +154,7 @@ function go(v) {
   const url = new URL(location.href);
   url.searchParams.set("view", v);
   url.searchParams.delete("tab");
+  if (v !== "match") url.searchParams.delete("e");
   if (v === "home" && S.homeTab === "calendar") url.searchParams.set("tab", "calendar");
   if (!S.loggedIn && v !== "help") {
     liff.login({ redirectUri: url.toString() });
@@ -339,7 +345,8 @@ function renderMe() {
 // ---------- 畫面 ----------
 function render() {
   if (S.view === "admin" && S.loggedIn && S.me && S.groupsLoaded && !isAdmin()) S.view = "home";
-  document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("active", a.dataset.view === S.view));
+  const navView = S.view === "match" ? S.matchFrom || "my" : S.view; // 比賽頁沿用來源頁的底部選單
+  document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("active", a.dataset.view === navView));
   renderGroupSel();
 
   // 沒登入時，除了教學頁以外都顯示歡迎頁
@@ -349,6 +356,7 @@ function render() {
   const key = view === "admin" ? `admin:${S.adminTab}:${isSuper() ? 1 : 0}`
     : view === "home" ? `home:${S.homeTab}`
     : view === "my" ? `my:${myTab}:${canManage ? 1 : 0}`
+    : view === "match" ? `match:${S.matchId}`
     : view;
   if (S.shellKey !== key) {
     S.shellKey = key;
@@ -442,6 +450,7 @@ function eventCard(ev) {
       <button data-act="cancel" data-id="${ev.id}" ${canCancel ? "" : "disabled"}>取消 -1</button>
       <button class="join" data-act="join" data-id="${ev.id}" ${canJoin ? "" : "disabled"}>報名 +1</button>
       ${pos && ev.end > now ? `<button class="gcal" data-act="gcal" data-id="${ev.id}">${ic("calendar", 16)}加入 Google 日曆</button>` : ""}
+      ${ev.match && ev.match.status !== "setup" ? `<button class="gcal match-btn ${ev.match.status === "running" ? "live" : ""}" data-act="openMatch" data-id="${ev.id}">${ic("court", 16)}${ev.match.status === "running" ? "比賽進行中，看賽程／輸入比分" : "比賽結果"}</button>` : ""}
     </div>
   </div>`;
 }
@@ -506,6 +515,9 @@ const SHELL = {
          <div id="pastList" class="list ${S.manageSub === "past" ? "" : "hidden"}"></div>
          <p id="pastHint" class="muted ${S.manageSub === "past" ? "" : "hidden"}" style="text-align:center">只顯示近 120 天內結束的揪團</p>`);
   },
+  match() {
+    $app.innerHTML = `<button class="small back" data-act="mBack">← 返回</button><div id="matchBox"></div>`;
+  },
   help() {
     $app.innerHTML = `
     <div class="help">
@@ -568,8 +580,30 @@ const SHELL = {
         <p>・新增揪團、編輯、複製到下週、刪除</p>
         <p>・查看名單，輸入名字新增人員或刪除人員</p>
         <p>・關閉／開放報名</p>
+        <p>・開啟「比賽模式」（見下方說明）</p>
         <p>列表分成「即將到來」和「已結束」兩個分頁，已結束的揪團保留近 120 天。</p>
         <p class="muted">有「開啟揪團」權限的人可以管理自己開的團；有「揪團管理」權限的人可以管理群組內所有揪團。</p>
+      </div>
+      <div class="panel">
+        <b class="row">${ic("court")}比賽模式</b>
+        <p><b>開比賽（主揪）</b></p>
+        <ol>
+          <li>「我的」→「我管理的揪團」→ 該場的「比賽模式」</li>
+          <li>選擇單打／雙打、同時進行幾面場地、每人最多打幾場，勾選參加的人（預設是正取名單，也可以加入沒報名的人）</li>
+          <li>按「排出對戰表」看預覽，不滿意可以「重新排」，確認後按「開始比賽」</li>
+        </ol>
+        <p class="muted">雙打會輪轉搭檔，盡量不和同一個人重複搭檔或對戰。人數除不盡時，部分人會少打 1 場。</p>
+        <p><b>比賽中</b></p>
+        <p>・場地不固定：任一場打完，就自動排上「參賽者都沒有在比賽中」的下一場</p>
+        <p>・揪團卡片上會出現「比賽進行中」按鈕，大家都可以看賽程、自己的下一場</p>
+        <p><b>輸入比分</b>（該場參賽者或主揪）</p>
+        <p>・網站：比賽頁按「輸入比分」→ 填雙方分數 →「確認比分無誤」</p>
+        <p>・LINE：私訊打球啦「<b>比分</b>」→ 選場次 → 輸入「11-7」→ 按「確認比分無誤」</p>
+        <p class="muted">比分確認後就定案，不需要對手確認。有爭議請主揪修改比分，或把那一場「作廢」（作廢的場次不計入戰績，也不會自動重打）。</p>
+        <p><b>主揪可以隨時</b></p>
+        <p>・換人／修改設定：只重排還沒開打的場次，已打完的不變</p>
+        <p>・結束比賽：還沒打的場次不列入計算（之後也能按「繼續比賽」）</p>
+        <p>・刪除比賽：所有場次和比分一起刪除，揪團本身不會刪除</p>
       </div>
       ${S.loggedIn ? "" : `<button class="primary" style="width:100%" data-act="login">用 LINE 登入</button>`}
     </div>`;
@@ -632,6 +666,7 @@ const UPDATE = {
       : `<div class="empty">沒有紀錄</div>`;
   },
   help() {},
+  match() { updateMatch(); },
   admin() {
     if (!isAdmin()) return;
     if (S.adminTab === "users" && isSuper()) updateAdminUsers();
@@ -713,6 +748,7 @@ function updateAdminEvents() {
         <button class="small" data-act="editEvent" data-id="${e.id}">編輯</button>
         ${permsIn(findGroup(e.groupId)).create ? `<button class="small" data-act="copyEvent" data-id="${e.id}">複製</button>` : ""}
         <button class="small" data-act="toggleEntries" data-id="${e.id}">${open ? "收起名單" : `名單 (${(e.entries || []).length})`}</button>
+        <button class="small ${e.match?.status === "running" ? "primary" : ""}" data-act="openMatch" data-id="${e.id}">${e.match ? `比賽（${{ setup: "準備中", running: "進行中", ended: "已結束" }[e.match.status]}）` : "比賽模式"}</button>
         ${ended ? "" : `<button class="small ${isOpen ? "" : "primary"}" data-act="toggleStatus" data-id="${e.id}">${isOpen ? "關閉報名" : "開放報名"}</button>`}
         <button class="small danger" data-act="deleteEvent" data-id="${e.id}">刪除揪團</button>
       </div>
@@ -948,6 +984,216 @@ function updateAdminMembers() {
   }).join("") : `<div class="empty">還沒有成員<br><span class="muted">成員在群組裡發言或按字卡後就會出現</span></div>`;
 }
 
+// ---------- 比賽模式 ----------
+const FMT = { singles: "單打", doubles: "雙打" };
+const TEAM_SIZE = { singles: 1, doubles: 2 };
+const M_STATUS = { setup: "準備中", running: "進行中", ended: "已結束" };
+const matchEvent = () => S.events.find((e) => e.id === S.matchId);
+const mNames = (m) => new Map((m.players || []).map((p) => [p.uid, p.name]));
+const teamHtml = (m, team, names = mNames(m)) => team.map((u) => `<span class="${u === S.uid ? "me-name" : ""}">${esc(names.get(u) || "?")}</span>`).join(" / ");
+const inGame = (g) => [...g.a, ...g.b].includes(S.uid);
+
+function openMatch(id) {
+  S.matchId = id;
+  S.mFormOpen = false;
+  S.mForm = null;
+  S.scoreOpen = "";
+  const url = new URL(location.href);
+  url.searchParams.set("e", id);
+  history.replaceState(null, "", url);
+  go("match");
+}
+
+// 設定表單的初始值：沒有比賽時帶入正取名單；比賽中帶入目前出賽名單
+function initMatchForm(ev) {
+  const m = ev.match;
+  if (m) {
+    return { format: m.format, courts: m.courts, perPlayer: m.perPlayer,
+      checked: new Set(m.players.filter((p) => !p.out).map((p) => p.uid)), extras: [] };
+  }
+  const { main } = split(ev);
+  const k = 4;
+  return { format: "doubles", courts: main.length >= 2 * k ? 2 : 1, perPlayer: 4, checked: new Set(main.map((e) => e.uid)), extras: [] };
+}
+
+// 表單的候選名單：報名名單＋比賽裡已有的人（含手動加入、已換下的人）
+function matchCandidates(ev) {
+  const list = [];
+  const seen = new Set();
+  (ev.entries || []).forEach((e, i) => { seen.add(e.uid); list.push({ uid: e.uid, name: e.name, wait: i >= ev.capacity }); });
+  for (const p of ev.match?.players || []) if (!seen.has(p.uid)) { seen.add(p.uid); list.push({ uid: p.uid, name: p.name, manual: true }); }
+  return list;
+}
+
+function matchFormHtml(ev) {
+  const f = S.mForm;
+  const m = ev.match;
+  const running = m && m.status !== "setup";
+  const cands = matchCandidates(ev);
+  const n = f.checked.size + f.extras.length;
+  const k = TEAM_SIZE[f.format] * 2;
+  const est = Math.floor((n * f.perPlayer) / k);
+  const uneven = (n * f.perPlayer) % k !== 0;
+  const opt = (lo, hi, v, unit) => Array.from({ length: hi - lo + 1 }, (_, i) => lo + i).map((x) => `<option value="${x}" ${x === v ? "selected" : ""}>${x} ${unit}</option>`).join("");
+  return `
+  <div class="panel form mform">
+    <b class="mtitle">${ic("tools")}${running ? "換人／修改設定" : "比賽設定"}</b>
+    ${running ? `<p class="muted">只會重排還沒開打的場次，已打完和進行中的不變。</p>` : ""}
+    <label>賽制
+      <div class="seg" style="margin:4px 0 0">
+        <button type="button" data-act="mFormat" data-v="doubles" class="${f.format === "doubles" ? "active" : ""}" ${running ? "disabled" : ""}>雙打</button>
+        <button type="button" data-act="mFormat" data-v="singles" class="${f.format === "singles" ? "active" : ""}" ${running ? "disabled" : ""}>單打</button>
+      </div>
+    </label>
+    <div style="display:flex;gap:8px">
+      <label style="flex:1">同時進行<select data-mf="courts">${opt(1, 10, f.courts, "面場地")}</select></label>
+      <label style="flex:1">每人最多<select data-mf="perPlayer">${opt(1, 30, f.perPlayer, "場")}</select></label>
+    </div>
+    <label>參加人員（${n} 人）</label>
+    <div class="pick">
+      ${cands.map((c) => `<label class="check"><input type="checkbox" data-mf="player" value="${esc(c.uid)}" ${f.checked.has(c.uid) ? "checked" : ""}> ${esc(c.name)}${c.wait ? ` <span class="muted">候補</span>` : ""}${c.manual ? ` <span class="muted">手動加入</span>` : ""}</label>`).join("")}
+      ${f.extras.map((x, i) => `<label class="check"><input type="checkbox" checked data-act="mDropExtra" data-i="${i}"> ${esc(x)} <span class="muted">新加入</span></label>`).join("")}
+    </div>
+    <div style="display:flex;gap:6px">
+      <input id="mExtra" maxlength="30" placeholder="加入沒報名的人（輸入名字）">
+      <button type="button" class="small" data-act="mAddExtra" style="white-space:nowrap">＋ 加入</button>
+    </div>
+    <p class="hint">${n < k ? `${FMT[f.format]}至少需要 ${k} 人` : `預計共 <b>${est}</b> 場${uneven ? `（人數除不盡，部分人少打 1 場）` : ""}`}</p>
+    <div style="display:flex;gap:8px">
+      ${m ? `<button type="button" data-act="mFormClose" style="flex:1">取消</button>` : ""}
+      <button type="button" class="primary" data-act="mSubmit" style="flex:2" ${n < k ? "disabled" : ""}>${running ? "更新賽程" : "排出對戰表"}</button>
+    </div>
+  </div>`;
+}
+
+function gameRow(m, g, { manage, names }) {
+  const done = g.status === "done";
+  const winA = done && g.sa > g.sb;
+  const winB = done && g.sb > g.sa;
+  const right = g.status === "done" ? `<span class="score">${g.sa} : ${g.sb}</span>`
+    : g.status === "void" ? `<span class="badge closed">已作廢</span>`
+    : g.status === "playing" ? `<span class="badge open">場地 ${g.court}</span>`
+    : m.status === "ended" ? `<span class="muted">未進行</span>` : "";
+  const acts = manage && (g.status === "done" || g.status === "void")
+    ? `<div class="acts"><button class="small" data-act="mScoreOpen" data-g="${g.id}">${g.status === "void" ? "恢復並填比分" : "修改比分"}</button>${g.status === "done" ? `<button class="small" data-act="mVoid" data-g="${g.id}">作廢</button>` : ""}</div>` : "";
+  return `
+  <div class="game ${inGame(g) ? "my-game" : ""} ${g.status === "void" ? "void" : ""}">
+    <div class="gno">#${g.no}</div>
+    <div class="gteams"><div class="${winA ? "win" : ""}">${teamHtml(m, g.a, names)}</div><div class="${winB ? "win" : ""}">${teamHtml(m, g.b, names)}</div></div>
+    <div class="gright">${right}</div>
+    ${S.scoreOpen === g.id ? scoreBox(m, g, names) : acts}
+  </div>`;
+}
+
+function scoreBox(m, g, names) {
+  return `
+  <div class="scorebox">
+    <div class="srow"><span>${teamHtml(m, g.a, names)}</span><input type="number" inputmode="numeric" min="0" max="99" id="sa-${g.id}" value="${g.sa ?? ""}"></div>
+    <div class="srow"><span>${teamHtml(m, g.b, names)}</span><input type="number" inputmode="numeric" min="0" max="99" id="sb-${g.id}" value="${g.sb ?? ""}"></div>
+    <div style="display:flex;gap:8px"><button class="small" data-act="mScoreClose" style="flex:1">取消</button><button class="small primary" data-act="mScoreSend" data-g="${g.id}" style="flex:2">確認比分無誤</button></div>
+  </div>`;
+}
+
+function courtCard(m, g, { manage, names }) {
+  const can = manage || inGame(g);
+  return `
+  <div class="court ${inGame(g) ? "my-game" : ""}">
+    <div class="court-head"><span>${ic("court", 16)}場地 ${g.court}</span><span class="muted">第 ${g.no} 場</span></div>
+    <div class="court-teams"><div>${teamHtml(m, g.a, names)}</div><div class="vs">VS</div><div>${teamHtml(m, g.b, names)}</div></div>
+    ${S.scoreOpen === g.id ? scoreBox(m, g, names)
+      : `<div class="acts">${can ? `<button class="small primary" data-act="mScoreOpen" data-g="${g.id}" style="flex:1">輸入比分</button>` : ""}${manage ? `<button class="small" data-act="mVoid" data-g="${g.id}">作廢</button>` : ""}</div>`}
+  </div>`;
+}
+
+function updateMatch() {
+  const box = document.getElementById("matchBox");
+  if (!box) return;
+  const ev = matchEvent();
+  if (!ev) { box.innerHTML = `<div class="empty">${!S.groupsLoaded || !S.events.length ? "讀取中…" : "找不到這場揪團（可能已刪除，或你不在這個群組）"}</div>`; return; }
+  const m = ev.match;
+  const manage = canManageEv(ev);
+  const names = m ? mNames(m) : new Map();
+
+  // 保留正在輸入的比分與名字
+  const typed = {};
+  box.querySelectorAll("input[type=number], #mExtra").forEach((i) => { typed[i.id] = i.value; });
+  const focusId = document.activeElement?.id;
+
+  const head = `
+  <div class="panel mhead">
+    <div class="top"><b>${esc(ev.title || "匹克球揪團")}</b>${m ? `<span class="badge ${m.status === "running" ? "open" : "closed"}">${M_STATUS[m.status]}</span>` : ""}</div>
+    <div class="muted">${esc(groupName(ev.groupId))}｜${fmtRange(ev.start, ev.end)}｜${esc(ev.location)}</div>
+    ${m ? `<div class="row">${ic("people", 16)}<span>${FMT[m.format]}｜${m.players.filter((p) => !p.out).length} 人｜每人最多 ${m.perPlayer} 場｜同時 ${m.courts} 面</span></div>` : ""}
+  </div>`;
+
+  let body = "";
+  if (!m) {
+    if (!manage) body = `<div class="empty">${MASCOT}這場還沒有開啟比賽</div>`;
+    else { S.mForm = S.mForm || initMatchForm(ev); body = matchFormHtml(ev); }
+  } else if (S.mFormOpen && manage && m.status !== "ended") {
+    S.mForm = S.mForm || initMatchForm(ev);
+    body = matchFormHtml(ev);
+  } else if (m.status === "setup") {
+    body = manage
+      ? `<div class="panel"><b>對戰表預覽（共 ${m.games.length} 場）</b><p class="muted">開始後會依序排上場地；有人還在打的場次會先跳過，等他打完。</p>
+          <div class="acts"><button class="small" data-act="mShuffle">重新排</button><button class="small" data-act="mFormOpen">修改設定</button><button class="small danger" data-act="mDelete">刪除比賽</button></div>
+          <button class="primary" data-act="mStart" style="width:100%;margin-top:10px">開始比賽</button></div>
+         ${countsHtml(m, names)}
+         <div class="games">${m.games.map((g) => gameRow(m, g, { manage, names })).join("")}</div>`
+      : `<div class="empty">${MASCOT}比賽準備中，主揪排好對戰表後就會開始</div>`;
+  } else {
+    const playing = m.games.filter((g) => g.status === "playing").sort((a, b) => a.court - b.court);
+    const pending = m.games.filter((g) => g.status === "pending").sort((a, b) => a.no - b.no);
+    const finished = m.games.filter((g) => g.status === "done" || g.status === "void").sort((a, b) => (b.finishedAt || 0) - (a.finishedAt || 0));
+    const doneN = m.games.filter((g) => g.status === "done").length;
+    const myNext = pending.find(inGame);
+    body = `
+      <div class="progress"><div style="width:${m.games.length ? Math.round((finished.length / m.games.length) * 100) : 0}%"></div></div>
+      <p class="muted" style="margin-top:4px">已完成 ${doneN} 場${finished.length - doneN ? `、作廢 ${finished.length - doneN} 場` : ""}，共 ${m.games.length} 場</p>
+      ${myNext && m.status === "running" ? `<div class="mynext">你的下一場：第 ${myNext.no} 場（${teamHtml(m, myNext.a, names)} vs ${teamHtml(m, myNext.b, names)}）</div>` : ""}
+      ${m.status === "running" ? `<h3>比賽中</h3>${playing.length ? `<div class="courts">${playing.map((g) => courtCard(m, g, { manage, names })).join("")}</div>`
+        : `<div class="empty">${pending.length ? "等待場地中…" : "全部場次都打完了！"}</div>`}` : ""}
+      ${pending.length ? `<h3>${m.status === "ended" ? "未進行" : "接下來"}（${pending.length}）</h3><div class="games">${pending.map((g) => gameRow(m, g, { manage, names })).join("")}</div>` : ""}
+      ${finished.length ? `<h3>已完成（${finished.length}）</h3><div class="games">${finished.map((g) => gameRow(m, g, { manage, names })).join("")}</div>` : ""}
+      ${countsHtml(m, names)}
+      ${manage ? `<div class="panel"><b>管理</b><div class="acts">
+          ${m.status === "running" ? `<button class="small" data-act="mFormOpen">換人／修改設定</button><button class="small" data-act="mEnd">結束比賽</button>` : `<button class="small" data-act="mResume">繼續比賽</button>`}
+          <button class="small danger" data-act="mDelete">刪除比賽</button></div></div>` : ""}`;
+  }
+  box.innerHTML = head + body;
+  for (const [id, v] of Object.entries(typed)) { const i = document.getElementById(id); if (i && v !== "") i.value = v; }
+  if (focusId) document.getElementById(focusId)?.focus();
+}
+
+// 每人出賽次數
+function countsHtml(m, names) {
+  const cnt = new Map(m.players.map((p) => [p.uid, { done: 0, all: 0 }]));
+  for (const g of m.games) for (const u of [...g.a, ...g.b]) {
+    const c = cnt.get(u); if (!c) continue;
+    if (g.status !== "void") c.all += 1;
+    if (g.status === "done") c.done += 1;
+  }
+  const rows = m.players.map((p) => ({ ...p, ...cnt.get(p.uid) })).filter((p) => !p.out || p.all);
+  return `<details class="panel counts"><summary><b>出賽次數</b></summary>
+    ${rows.map((p) => `<div class="crow ${p.uid === S.uid ? "me-name" : ""}"><span>${esc(p.name)}${p.out ? ` <span class="muted">已換下</span>` : ""}</span><span class="muted">已打 ${p.done}／排定 ${p.all}</span></div>`).join("")}
+  </details>`;
+}
+
+async function matchCall(op, data = {}) {
+  return call("matchAction", { eventId: S.matchId, op, ...data });
+}
+
+async function submitMatchForm() {
+  const ev = matchEvent();
+  const f = S.mForm;
+  const players = [...f.checked].map((uid) => ({ uid })).concat(f.extras.map((name) => ({ name })));
+  const op = ev.match ? (ev.match.status === "setup" ? "setup" : "update") : "setup";
+  await matchCall(op, { format: f.format, courts: f.courts, perPlayer: f.perPlayer, players });
+  S.mFormOpen = false;
+  S.mForm = null;
+  toast(op === "update" ? "已更新賽程" : "對戰表排好了，確認後按「開始比賽」");
+}
+
 // ---------- 按鈕事件 ----------
 $app.addEventListener("click", async (e) => {
   const el = e.target.closest("[data-act]");
@@ -986,6 +1232,64 @@ $app.addEventListener("click", async (e) => {
       });
       break;
     }
+    case "openMatch": S.matchFrom = S.view === "match" ? S.matchFrom : S.view; openMatch(id); break;
+    case "mBack": go(S.matchFrom || "my"); break;
+    case "mFormat": S.mForm.format = el.dataset.v; updateMatch(); break;
+    case "mAddExtra": {
+      const i = document.getElementById("mExtra");
+      const name = i.value.trim();
+      if (!name) return;
+      S.mForm.extras.push(name.slice(0, 30));
+      i.value = "";
+      updateMatch();
+      break;
+    }
+    case "mDropExtra": e.preventDefault(); S.mForm.extras.splice(Number(el.dataset.i), 1); updateMatch(); break;
+    case "mFormOpen": S.mFormOpen = true; S.mForm = initMatchForm(matchEvent()); updateMatch(); break;
+    case "mFormClose": S.mFormOpen = false; S.mForm = null; updateMatch(); break;
+    case "mSubmit": await busy(submitMatchForm); break;
+    case "mShuffle": await busy(async () => { await matchCall("shuffle"); toast("已重新排對戰表"); }); break;
+    case "mStart":
+      if (!confirm("開始比賽？開始後只能換人或修改設定，未開打的場次會重新排。")) return;
+      await busy(async () => { await matchCall("start"); toast("🏓 比賽開始！"); });
+      break;
+    case "mScoreOpen": S.scoreOpen = el.dataset.g; updateMatch(); document.getElementById(`sa-${el.dataset.g}`)?.focus(); break;
+    case "mScoreClose": S.scoreOpen = ""; updateMatch(); break;
+    case "mScoreSend": {
+      const gid = el.dataset.g;
+      const m = matchEvent()?.match;
+      const g = m?.games.find((x) => x.id === gid);
+      const sa = document.getElementById(`sa-${gid}`).value;
+      const sb = document.getElementById(`sb-${gid}`).value;
+      if (sa === "" || sb === "") { toast("請輸入雙方比分"); return; }
+      if (Number(sa) === Number(sb)) { toast("比分不能平手"); return; }
+      const names = mNames(m);
+      const tn = (t) => t.map((u) => names.get(u)).join("/");
+      const edit = g && g.status !== "playing";
+      if (!confirm(`第 ${g?.no} 場\n${tn(g.a)}　${sa}\n${tn(g.b)}　${sb}\n\n確認比分無誤？${edit ? "" : "\n送出後這場就定案，場地會排下一場。"}`)) return;
+      await busy(async () => {
+        await matchCall("score", { gameId: gid, scoreA: Number(sa), scoreB: Number(sb) });
+        S.scoreOpen = "";
+        toast(edit ? "已修改比分" : "✅ 比分已送出");
+      });
+      break;
+    }
+    case "mVoid": {
+      const m = matchEvent()?.match;
+      const g = m?.games.find((x) => x.id === el.dataset.g);
+      if (!confirm(`作廢第 ${g?.no} 場？\n作廢的場次不計入排名與戰績，也不會自動重打。`)) return;
+      await busy(async () => { await matchCall("void", { gameId: el.dataset.g }); toast("已作廢"); });
+      break;
+    }
+    case "mEnd":
+      if (!confirm("結束比賽？還沒打的場次不列入計算（之後可以按「繼續比賽」）。")) return;
+      await busy(async () => { await matchCall("end"); toast("比賽已結束"); });
+      break;
+    case "mResume": await busy(async () => { await matchCall("resume"); toast("比賽繼續"); }); break;
+    case "mDelete":
+      if (!confirm("刪除這場比賽？所有場次和比分都會刪除，無法復原。（揪團本身不會刪除）")) return;
+      await busy(async () => { await matchCall("delete"); S.mForm = null; S.mFormOpen = false; toast("已刪除比賽"); });
+      break;
     case "homeTab": S.homeTab = el.dataset.tab; setTabParam(S.homeTab === "calendar" ? "calendar" : ""); render(); break;
     case "myTab": S.myTab = el.dataset.tab; render(); break;
     case "manageSub": {
@@ -1090,6 +1394,13 @@ $app.addEventListener("click", async (e) => {
 
 $app.addEventListener("change", async (e) => {
   const el = e.target;
+  // 比賽設定表單
+  if (el.dataset.mf && S.mForm) {
+    if (el.dataset.mf === "player") el.checked ? S.mForm.checked.add(el.value) : S.mForm.checked.delete(el.value);
+    else S.mForm[el.dataset.mf] = Number(el.value);
+    updateMatch();
+    return;
+  }
   if (el.dataset.act !== "setRole") return;
   el.disabled = true;
   try {

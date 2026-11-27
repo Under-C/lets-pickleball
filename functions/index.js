@@ -8,9 +8,10 @@ const { defineSecret, defineString } = require("firebase-functions/params");
 
 const core = require("./src/core");
 const line = require("./src/line");
-const { eventsCarousel, eventMessage, confirmMessage, createPreviewMessage } = require("./src/flex");
+const { eventsCarousel, eventMessage, confirmMessage, createPreviewMessage, matchPickMessage, scoreConfirmMessage } = require("./src/flex");
 const { parseCreateCommand, FORMAT_HELP } = require("./src/command");
 const { fmtRange } = require("./src/time");
+const match = require("./src/match");
 
 initializeApp();
 setGlobalOptions({ region: "asia-east1", maxInstances: 5 });
@@ -26,6 +27,8 @@ const SITE_URL = defineString("SITE_URL"); // 網站網址，字卡圖示從這�
 // Bot 關鍵字
 const LIST_KEYWORDS = ["揪團", "報名", "場次", "打球"];
 const HELP_KEYWORDS = ["教學", "說明", "help"];
+const SCORE_KEYWORDS = ["比分", "計分", "記分", "輸入比分"];
+const SCORE_RE = /^(\d{1,2})\s*[-:：比 ]\s*(\d{1,2})$/; // 11-7、11:7、11比7
 
 const db = () => getFirestore();
 
@@ -270,6 +273,23 @@ exports.adminRemoveEntry = onCall(async (req) => {
   }
 });
 
+// ---------- 比賽模式 ----------
+// op：setup 設定並排賽程、shuffle 重新排、start 開始、update 換人/改設定、score 輸入比分、
+//     void 作廢、end 結束、resume 繼續、delete 刪除比賽
+const MATCH_OPS = ["setup", "shuffle", "start", "update", "score", "void", "end", "resume", "delete"];
+exports.matchAction = onCall(async (req) => {
+  const uid = requireAuth(req);
+  const d = req.data || {};
+  if (!MATCH_OPS.includes(d.op)) throw new HttpsError("invalid-argument", "未知的操作");
+  try {
+    const r = await match.applyMatchOp({ eventId: String(d.eventId || ""), uid, op: d.op, data: d });
+    return { ok: true, status: r.match ? r.match.status : null };
+  } catch (e) {
+    if (e instanceof core.AppError && e.code === "forbidden") throw new HttpsError("permission-denied", e.message);
+    throw toHttpsError(e);
+  }
+});
+
 // ---------- 群組管理員：成員 ----------
 
 // 列出群組成員（含名稱、頭像、權限、是否封鎖）：群組管理員或有人員封鎖權限的人可看
@@ -491,6 +511,16 @@ async function handleLineEvent(ev) {
       await handleCreateCommand(ev, msg, gid, group, userId, sayText);
       return;
     }
+    // 比賽比分：只在一對一聊天處理，避免干擾群組
+    if (!gid && userId && SCORE_KEYWORDS.includes(msg)) {
+      await handleScoreStart(ev, userId, sayText, liffId, token);
+      return;
+    }
+    const sm = !gid && userId ? msg.match(SCORE_RE) : null;
+    if (sm) {
+      await handleScoreInput(ev, userId, Number(sm[1]), Number(sm[2]), sayText, token);
+      return;
+    }
     if (LIST_KEYWORDS.includes(msg)) {
       let list;
       if (gid) {
@@ -522,6 +552,10 @@ async function handleLineEvent(ev) {
     const eventId = params.get("e");
     if (action === "cd" || action === "xd") {
       await handleDraft(ev, params, userId, sayText, liffId, iconUrl, token);
+      return;
+    }
+    if (["mpick", "mredo", "msend"].includes(action) && userId) {
+      await handleScorePostback(ev, action, params, userId, sayText, token);
       return;
     }
     // 「先不要 / 按錯了」：不需要回覆
@@ -711,4 +745,140 @@ async function handleDraft(ev, params, userId, sayText, liffId, iconUrl, token) 
 
 function eventLabel(ev) {
   return `${ev.title || "匹克球揪團"}｜${fmtRange(ev.startAt.toMillis(), ev.endAt.toMillis())}`;
+}
+
+// ---------- 比賽模式：私訊輸入比分 ----------
+// 流程：傳「比分」→ 選場次（只有一場時略過）→ 輸入「11-7」→ 按「確認比分無誤」
+const SCORE_STATE_MS = 15 * 60 * 1000; // 選好場次後 15 分鐘內輸入比分
+const stateRef = (uid) => db().doc(`chatStates/${uid}`);
+
+// 這個人現在可以輸入比分的場次：自己在場上的，或有管理權限的揪團裡所有進行中的場次
+async function scorableGames(userId) {
+  const user = await core.getUser(userId);
+  let groups;
+  if (core.isSuper(user)) {
+    const snap = await db().collection("groups").where("active", "==", true).get();
+    groups = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  } else {
+    groups = (await core.groupsOfUser(userId)).filter((g) => g.active !== false);
+  }
+  const byId = new Map(groups.map((g) => [g.id, g]));
+  const ids = [...byId.keys()];
+  const from = Timestamp.fromMillis(Date.now() - 3 * core.DAY_MS);
+  const to = Timestamp.fromMillis(Date.now() + core.DAY_MS);
+  const items = [];
+  for (let i = 0; i < ids.length; i += 30) {
+    const chunk = ids.slice(i, i + 30);
+    const q = db().collection("events").where("groupId", chunk.length === 1 ? "==" : "in", chunk.length === 1 ? chunk[0] : chunk)
+      .where("startAt", ">=", from).where("startAt", "<=", to);
+    const snap = await q.get();
+    for (const d of snap.docs) {
+      const ev = { id: d.id, ...d.data() };
+      const m = ev.match;
+      if (!m || m.status !== "running") continue;
+      const group = byId.get(ev.groupId);
+      const canManage = core.canManageEvent(group, ev, userId, user);
+      const names = match.nameMap(m);
+      for (const g of m.games) {
+        if (g.status !== "playing") continue;
+        const mine = [...g.a, ...g.b].includes(userId);
+        if (mine || canManage) items.push({ ev, game: g, names, mine, groupName: group && group.name });
+      }
+    }
+  }
+  items.sort((x, y) => (y.mine - x.mine) || (x.groupName || "").localeCompare(y.groupName || "") || x.ev.startAt.toMillis() - y.ev.startAt.toMillis() || x.game.court - y.game.court);
+  return items;
+}
+
+function scorePrompt(it) {
+  const g = it.game;
+  return `🏓 ${it.groupName ? it.groupName + "｜" : ""}${it.ev.title || "匹克球揪團"}\n場地 ${g.court}｜第 ${g.no} 場\n\nA 隊：${match.teamName({ players: [] }, g.a, it.names)}\nB 隊：${match.teamName({ players: [] }, g.b, it.names)}\n\n請輸入比分（A 隊在前），例如：11-7`;
+}
+
+async function setScoreState(userId, it) {
+  await stateRef(userId).set({ eventId: it.ev.id, gameId: it.game.id, expiresAt: Date.now() + SCORE_STATE_MS });
+}
+
+async function handleScoreStart(ev, userId, sayText, liffId, token) {
+  const items = await scorableGames(userId);
+  if (!items.length) {
+    await sayText("目前沒有你可以輸入比分的場次。\n比賽進行中時，場上的參賽者或該場的管理者可以在這裡輸入比分。");
+    return;
+  }
+  if (items.length === 1) {
+    await setScoreState(userId, items[0]);
+    await sayText(scorePrompt(items[0]));
+    return;
+  }
+  await line.reply(ev.replyToken, matchPickMessage(items, liffId), token);
+}
+
+// 讀取某場次，並確認這個人可以輸入比分
+async function loadScorable(userId, eventId, gameId) {
+  const snap = await db().doc(`events/${String(eventId)}`).get();
+  if (!snap.exists) return { error: "找不到這場揪團" };
+  const ev = { id: snap.id, ...snap.data() };
+  const m = ev.match;
+  if (!m || m.status !== "running") return { error: "這場比賽沒有在進行中" };
+  const g = m.games.find((x) => x.id === gameId);
+  if (!g) return { error: "找不到這個場次，請重新輸入「比分」" };
+  if (g.status !== "playing") return { error: `第 ${g.no} 場已經${g.status === "done" ? "送出比分" : "結束"}了` };
+  const [user, group] = await Promise.all([core.getUser(userId), core.getGroup(ev.groupId)]);
+  const mine = [...g.a, ...g.b].includes(userId);
+  if (!mine && !(group && core.canManageEvent(group, ev, userId, user))) return { error: "只有這場的參賽者或管理者可以輸入比分" };
+  return { it: { ev, game: g, names: match.nameMap(m), mine, groupName: group && group.name } };
+}
+
+async function handleScoreInput(ev, userId, sa, sb, sayText, token) {
+  const st = await stateRef(userId).get();
+  const s = st.exists ? st.data() : null;
+  if (!s || s.expiresAt < Date.now()) {
+    await sayText("請先輸入「比分」，選擇要輸入的場次");
+    return;
+  }
+  const r = await loadScorable(userId, s.eventId, s.gameId);
+  if (r.error) {
+    await stateRef(userId).delete().catch(() => {});
+    await sayText(`⚠️ ${r.error}`);
+    return;
+  }
+  if (sa === sb) {
+    await sayText("⚠️ 比分不能平手，請重新輸入，例如：11-7");
+    return;
+  }
+  await line.reply(ev.replyToken, scoreConfirmMessage({ ...r.it, sa, sb }), token);
+}
+
+async function handleScorePostback(ev, action, params, userId, sayText, token) {
+  const eventId = params.get("e");
+  const gameId = params.get("g");
+  if (action === "mpick" || action === "mredo") {
+    const r = await loadScorable(userId, eventId, gameId);
+    if (r.error) { await sayText(`⚠️ ${r.error}`); return; }
+    await setScoreState(userId, r.it);
+    await sayText(scorePrompt(r.it));
+    return;
+  }
+  // msend：送出比分
+  const sa = Number(params.get("sa"));
+  const sb = Number(params.get("sb"));
+  try {
+    const r = await match.applyMatchOp({ eventId, uid: userId, op: "score", data: { gameId, scoreA: sa, scoreB: sb } });
+    await stateRef(userId).delete().catch(() => {});
+    const m = r.match;
+    const names = match.nameMap(m);
+    const g = m.games.find((x) => x.id === gameId);
+    const before = new Set(((r.ev.match && r.ev.match.games) || []).filter((x) => x.status === "playing").map((x) => x.id));
+    const started = m.games.filter((x) => x.status === "playing" && !before.has(x.id)).sort((x, y) => x.court - y.court);
+    const left = m.games.filter((x) => x.status === "pending" || x.status === "playing").length;
+    let t = `✅ 第 ${g.no} 場比分已送出\n${match.teamName(m, g.a, names)}　${sa}\n${match.teamName(m, g.b, names)}　${sb}`;
+    if (started.length) t += `\n\n🏓 接著開打：\n${started.map((x) => `場地 ${x.court}：${match.teamName(m, x.a, names)} vs ${match.teamName(m, x.b, names)}`).join("\n")}`;
+    else if (!left) t += "\n\n🎉 全部場次都打完了！主揪可以到網站按「結束比賽」";
+    const myNext = m.games.filter((x) => x.status === "pending" && [...x.a, ...x.b].includes(userId)).sort((x, y) => x.no - y.no)[0];
+    if (myNext) t += `\n\n你的下一場：第 ${myNext.no} 場（${match.teamName(m, myNext.a, names)} vs ${match.teamName(m, myNext.b, names)}）`;
+    await sayText(t);
+  } catch (e) {
+    if (!(e instanceof core.AppError)) console.error(e);
+    await sayText(`⚠️ ${e instanceof core.AppError ? e.message : "系統忙碌，請稍後再試"}`);
+  }
 }

@@ -199,3 +199,43 @@ button.perm.on { background: var(--orange-soft); color: var(--navy); border-colo
   font-size: 14px; font-weight: 700; max-width: 90vw; opacity: 0; pointer-events: none; transition: opacity .2s; z-index: 50; white-space: pre-line;
 }
 .toast.show { opacity: 1; }
+
+/* 比賽模式 */
+button.back { margin-bottom: 10px; }
+.mhead .top b { font-size: 18px; }
+.mform .pick { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 10px; max-height: 260px; overflow: auto; padding: 4px 2px; }
+.mform .pick .check { font-size: 14px; }
+.mform .hint { margin: 0; color: var(--orange); font-weight: 700; }
+.mform .seg button:disabled { opacity: .5; }
+.progress { height: 8px; background: var(--btn); border-radius: 99px; overflow: hidden; }
+.progress div { height: 100%; background: var(--orange-fill); border-radius: 99px; transition: width .3s; }
+.mynext { background: #FFF3E3; border: 1px solid #FFD8AE; color: var(--navy); border-radius: 12px; padding: 10px 12px; margin: 10px 0; font-weight: 700; font-size: 14px; }
+.courts { display: grid; gap: 10px; }
+.court { background: #fff; border: 1px solid var(--line); border-radius: 16px; padding: 12px 14px; box-shadow: var(--shadow); display: grid; gap: 10px; }
+.court.my-game { border: 2px solid #FFAE5C; }
+.court-head { display: flex; justify-content: space-between; align-items: center; font-weight: 700; }
+.court-head > span:first-child { display: inline-flex; align-items: center; gap: 6px; }
+.court-teams { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 8px; text-align: center; font-weight: 700; font-size: 16px; }
+.court-teams .vs { color: #F28A2E; font-size: 13px; }
+.court .acts, .game .acts { display: flex; gap: 6px; flex-wrap: wrap; }
+.games { display: grid; gap: 6px; }
+.game { display: grid; grid-template-columns: 34px 1fr auto; gap: 4px 8px; align-items: center; background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 8px 12px; font-size: 14px; }
+.game > .acts, .game > .scorebox { grid-column: 1 / -1; }
+.game.my-game { border-color: #FFAE5C; background: #FFFAF3; }
+.game.void { opacity: .55; }
+.game.void .gteams { text-decoration: line-through; }
+.gno { color: #8a94a0; font-weight: 700; font-size: 13px; }
+.gteams { display: grid; gap: 2px; }
+.gteams .win { font-weight: 800; }
+.gteams .win::after { content: " 勝"; color: #F28A2E; font-size: 12px; }
+.score { font-weight: 800; font-size: 16px; white-space: nowrap; }
+.me-name { color: #F28A2E; font-weight: 800; }
+.scorebox { display: grid; gap: 8px; background: var(--bg, #FFFDF7); border-radius: 12px; padding: 10px; }
+.scorebox .srow { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-weight: 700; }
+.scorebox input { width: 80px; text-align: center; font-size: 20px; font-weight: 800; }
+.counts summary { cursor: pointer; list-style: none; }
+.counts summary::-webkit-details-marker { display: none; }
+.counts summary b::after { content: " ▾"; color: #8a94a0; }
+.counts .crow { display: flex; justify-content: space-between; font-size: 14px; padding: 4px 0; border-bottom: 1px dashed var(--line); }
+button.match-btn.live { background: #FFF3E3; border-color: #FFAE5C; }
+.mform .mtitle { display: flex; align-items: center; gap: 8px; font-size: 16px; }

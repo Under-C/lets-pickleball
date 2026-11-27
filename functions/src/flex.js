@@ -292,4 +292,83 @@ function createPreviewMessage(data, groups, draftId, iconUrl) {
   };
 }
 
-module.exports = { eventBubble, eventsCarousel, eventMessage, confirmMessage, createPreviewMessage, statusText, nameList };
+
+// ---------- 比賽模式：私訊輸入比分 ----------
+const teamText = (names, team) => team.map((u) => names.get(u) || "?").join(" / ");
+
+// 選擇要輸入比分的場次（可能跨群組、跨揪團）
+function matchPickMessage(items, liffId) {
+  const rows = [];
+  let lastHead = "";
+  for (const it of items.slice(0, 10)) {
+    const head = `${it.groupName || ""}｜${it.ev.title || "匹克球揪團"}`;
+    if (head !== lastHead) {
+      rows.push(text(head, { size: "xs", color: GRAY, weight: "bold", margin: rows.length ? "lg" : "none" }));
+      lastHead = head;
+    }
+    const g = it.game;
+    rows.push({
+      type: "box",
+      layout: "vertical",
+      backgroundColor: it.mine ? "#FFF3E3" : BTN_GRAY,
+      cornerRadius: "10px",
+      paddingAll: "10px",
+      margin: "sm",
+      action: { type: "postback", label: `第${g.no}場`, data: `a=mpick&e=${it.ev.id}&g=${g.id}`, displayText: `輸入第 ${g.no} 場比分` },
+      contents: [
+        text(`場地 ${g.court}｜第 ${g.no} 場`, { size: "xs", color: ORANGE, weight: "bold" }),
+        text(`${teamText(it.names, g.a)}  vs  ${teamText(it.names, g.b)}`, { size: "sm", weight: "bold", wrap: true }),
+      ],
+    });
+  }
+  return {
+    type: "flex",
+    altText: "選擇要輸入比分的場次",
+    contents: {
+      type: "bubble",
+      body: { type: "box", layout: "vertical", contents: [text("要輸入哪一場的比分？", { weight: "bold", size: "md", margin: "none" }), ...rows] },
+      footer: {
+        type: "box", layout: "horizontal",
+        contents: [boxBtn("到網站看賽程", { type: "uri", label: "到網站看賽程", uri: `https://liff.line.me/${liffId}?view=match&e=${items[0].ev.id}` })],
+      },
+    },
+  };
+}
+
+function scoreConfirmMessage({ ev, game, names, sa, sb, groupName }) {
+  const row = (team, score, win) => ({
+    type: "box", layout: "horizontal", alignItems: "center",
+    contents: [
+      text(teamText(names, team), { size: "md", weight: win ? "bold" : "regular", wrap: true, flex: 4 }),
+      text(String(score), { size: "xxl", weight: "bold", align: "end", flex: 1, color: win ? ORANGE : NAVY }),
+    ],
+  });
+  return {
+    type: "flex",
+    altText: `確認比分：${sa} : ${sb}`,
+    contents: {
+      type: "bubble",
+      size: "kilo",
+      body: {
+        type: "box", layout: "vertical", spacing: "md",
+        contents: [
+          text(`${groupName ? groupName + "｜" : ""}${ev.title || "匹克球揪團"}`, { size: "xs", color: GRAY }),
+          text(`第 ${game.no} 場比分`, { weight: "bold", size: "md" }),
+          row(game.a, sa, sa > sb),
+          { type: "separator", color: LINE_GRAY },
+          row(game.b, sb, sb > sa),
+          text("※ 確認後這場就定案，場地會排下一場", { size: "xxs", color: GRAY }),
+        ],
+      },
+      footer: {
+        type: "box", layout: "horizontal", spacing: "sm",
+        contents: [
+          boxBtn("重新輸入", { type: "postback", label: "重新輸入", data: `a=mredo&e=${ev.id}&g=${game.id}`, displayText: "重新輸入" }),
+          boxBtn("確認比分無誤", { type: "postback", label: "確認比分無誤", data: `a=msend&e=${ev.id}&g=${game.id}&sa=${sa}&sb=${sb}`, displayText: "確認比分無誤" }, { bg: ORANGE_FILL }),
+        ],
+      },
+    },
+  };
+}
+
+module.exports = { eventBubble, eventsCarousel, eventMessage, confirmMessage, createPreviewMessage, statusText, nameList, matchPickMessage, scoreConfirmMessage };
