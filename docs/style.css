@@ -47,16 +47,26 @@ body {
   padding: 8px 14px;
   background: var(--yellow); color: var(--navy);
 }
-.top-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.top-left { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1 1 auto; overflow: hidden; }
 .brand { font-weight: 800; font-size: 20px; display: flex; align-items: center; gap: 6px; flex: none; }
 .brand .mascot { width: 40px; height: 40px; }
 .group-sel {
-  width: auto; max-width: 46vw; padding: 5px 28px 5px 12px; font-size: 14px; font-weight: 700;
+  width: auto; max-width: 100%; min-width: 0; flex: 0 1 auto; padding: 5px 28px 5px 12px; font-size: 14px; font-weight: 700;
   border: 2px solid var(--navy); border-radius: 999px; background-color: #fff; color: var(--navy);
   text-overflow: ellipsis;
 }
-.me { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 700; }
-.me img { width: 30px; height: 30px; border-radius: 50%; object-fit: cover; border: 2px solid #fff; }
+.me { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 700; flex: none; margin-left: 10px; }
+.me-name-top { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 7em; }
+/* 頭像外框 = 身分 */
+.avatar { position: relative; flex: none; width: 34px; height: 34px; padding: 0; border-radius: 50%; background: #fff; box-shadow: none; display: inline-grid; place-items: center; border: 2px solid #fff; font-style: normal; }
+.avatar img, .avatar .face { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; display: grid; place-items: center; font-size: 13px; font-weight: 800; color: var(--navy); background: #fff; }
+.avatar.role-super { border: 3px solid var(--orange); box-shadow: 0 0 0 2px #fff; }
+.avatar.role-admin { border: 3px solid var(--navy); box-shadow: 0 0 0 2px #fff; }
+.avatar.role-perm { border: 2px dashed var(--navy); }
+.avatar.role-member { border: 2px solid #fff; }
+.avatar .crown { position: absolute; right: -6px; bottom: -5px; width: 16px; height: 16px; border-radius: 50%; background: var(--orange); color: #fff; font-size: 10px; font-style: normal; line-height: 16px; text-align: center; box-shadow: 0 0 0 2px #fff; }
+.role-legend { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.role-legend > span { display: flex; align-items: center; gap: 8px; font-size: 14px; }
 .badge { font-size: 11px; padding: 3px 9px; border-radius: 999px; background: var(--navy); color: #fff; font-weight: 700; white-space: nowrap; }
 .badge.red, .badge.closed { background: var(--btn); color: var(--muted); }
 .badge.open { background: var(--orange-soft); color: var(--orange); }
@@ -267,3 +277,7 @@ button.match-btn.live { background: #FFF3E3; border-color: #FFAE5C; }
 .hrank small { color: var(--muted); font-weight: 400; }
 .hrec { grid-area: rec; font-size: 13px; }
 .stand { margin-top: 12px; }
+
+/* 手機寬度：Header 只放頭像（點頭像看名字與身分），讓群組選單有空間 */
+@media (max-width: 480px) { .me-name-top { display: none; } }
+.role-legend .avatar.role-member { box-shadow: 0 0 0 1px #C9CED6; }

@@ -166,6 +166,13 @@ function go(v) {
   render();
   window.scrollTo(0, 0);
 }
+// 點 Header 頭像：顯示身分
+$me.addEventListener("click", (e) => {
+  if (!e.target.closest("[data-act=showRole]")) return;
+  const r = ROLE_INFO[myRole()];
+  toast(`${S.me?.displayName || ""}｜${r.label}${r.desc ? `：${r.desc}` : ""}`);
+});
+
 $nav.addEventListener("click", (e) => {
   const a = e.target.closest("a[data-view]");
   if (a) go(a.dataset.view);
@@ -334,12 +341,26 @@ async function firebaseLogin() {
   }
 }
 
+// 身分用頭像外框表示（Header 空間小，不再顯示文字標籤）
+const ROLE_INFO = {
+  super: { label: "總管理員", desc: "可以管理所有群組" },
+  admin: { label: "群組管理員", desc: "可以管理群組成員與權限" },
+  perm: { label: "有管理權限", desc: "可以開團、管理揪團或封鎖成員" },
+  member: { label: "一般成員", desc: "" },
+};
+function myRole() {
+  if (isSuper()) return "super";
+  if (groupsWith((p) => p.admin).length) return "admin";
+  if (isAdmin() || eventGroupsAll().length) return "perm";
+  return "member";
+}
 function renderMe() {
   if (!S.me) { $me.innerHTML = ""; return; }
-  const badges = isSuper() ? `<span class="badge">總管理員</span>`
-    : groupsWith((p) => p.admin).length ? `<span class="badge">群組管理員</span>`
-    : isAdmin() ? `<span class="badge">管理權限</span>` : "";
-  $me.innerHTML = `${badges}<span>${esc(S.me.displayName)}</span>${S.me.pictureUrl ? `<img src="${esc(S.me.pictureUrl)}" alt="">` : ""}`;
+  const role = myRole();
+  const name = S.me.displayName || "";
+  const face = S.me.pictureUrl ? `<img src="${esc(S.me.pictureUrl)}" alt="">` : `<span class="face">${esc(name.slice(0, 1) || "?")}</span>`;
+  $me.innerHTML = `<span class="me-name-top">${esc(name)}</span>
+    <button class="avatar role-${role}" data-act="showRole" title="${ROLE_INFO[role].label}" aria-label="身分：${ROLE_INFO[role].label}">${face}${role === "super" ? `<i class="crown">★</i>` : ""}</button>`;
   document.querySelector(".admin-only").classList.toggle("hidden", !isAdmin());
 }
 
@@ -572,6 +593,13 @@ const SHELL = {
         <p>・行事曆：用月曆查看場次，橘點是你已報名的場次；同一天報名的場次時間重疊時會提醒你。</p>
         <p class="row">${ic("user")}<span><b>我的</b>：「我的報名」看自己報名的場次與正取／候補狀態；「我的戰績」看比賽紀錄。</span></p>
         <p class="row">${ic("tools")}<span><b>管理</b>：群組管理員管理群組成員與權限（有權限的人才看得到）。</span></p>
+        <p><b>頭像外框代表身分</b>（點頭像可以查看）：</p>
+        <div class="role-legend">
+          <span><i class="avatar role-super"><span class="face">總</span><i class="crown">★</i></i>總管理員</span>
+          <span><i class="avatar role-admin"><span class="face">群</span></i>群組管理員</span>
+          <span><i class="avatar role-perm"><span class="face">權</span></i>有管理權限</span>
+          <span><i class="avatar role-member"><span class="face">員</span></i>一般成員</span>
+        </div>
       </div>
       <div class="panel">
         <b class="row">${ic("people")}切換群組</b>
