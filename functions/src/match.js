@@ -347,6 +347,35 @@ async function applyMatchOp({ eventId, uid, op, data = {} }) {
   });
 }
 
+
+// ---------- 排名 ----------
+// 只計算已完成（done）的場次；作廢、未打的不算。
+// 排序：勝率 → 分差 → 總得分；三項都一樣就同名次。
+function standings(match) {
+  const rows = new Map((match.players || []).map((p) => [p.uid, { uid: p.uid, name: p.name, manual: !!p.manual, out: !!p.out, played: 0, w: 0, l: 0, pf: 0, pa: 0 }]));
+  for (const g of match.games || []) {
+    if (g.status !== "done") continue;
+    for (const [team, mine, theirs] of [[g.a, g.sa, g.sb], [g.b, g.sb, g.sa]]) {
+      for (const u of team) {
+        const r = rows.get(u);
+        if (!r) continue;
+        r.played += 1;
+        r.pf += mine;
+        r.pa += theirs;
+        if (mine > theirs) r.w += 1; else r.l += 1;
+      }
+    }
+  }
+  const list = [...rows.values()].filter((r) => r.played > 0);
+  for (const r of list) { r.diff = r.pf - r.pa; r.rate = r.w / r.played; }
+  list.sort((x, y) => y.rate - x.rate || y.diff - x.diff || y.pf - x.pf);
+  list.forEach((r, i) => {
+    const prev = list[i - 1];
+    r.rank = prev && prev.rate === r.rate && prev.diff === r.diff && prev.pf === r.pf ? prev.rank : i + 1;
+  });
+  return list;
+}
+
 // ---------- 顯示用 ----------
 function nameMap(match) {
   return new Map((match.players || []).map((p) => [p.uid, p.name]));
@@ -355,4 +384,4 @@ function teamName(match, team, names = nameMap(match)) {
   return team.map((u) => names.get(u) || "?").join("/");
 }
 
-module.exports = { TEAM, FORMAT_LABEL, LIMITS, buildSchedule, bestSchedule, scheduleCost, assignCourts, regenerate, reduce, applyMatchOp, teamName, nameMap };
+module.exports = { standings, TEAM, FORMAT_LABEL, LIMITS, buildSchedule, bestSchedule, scheduleCost, assignCourts, regenerate, reduce, applyMatchOp, teamName, nameMap };

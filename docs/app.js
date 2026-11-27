@@ -2,7 +2,7 @@ import { firebaseConfig, LIFF_ID, REGION } from "./config.js";
 import { initializeApp } from "https://www.gstatic.com/firebasejs/12.18.0/firebase-app.js";
 import { getAuth, onAuthStateChanged, signInWithCustomToken, signOut } from "https://www.gstatic.com/firebasejs/12.18.0/firebase-auth.js";
 import {
-  getFirestore, collection, doc, query, where, orderBy, limit, onSnapshot, Timestamp,
+  getFirestore, collection, doc, query, where, orderBy, limit, onSnapshot, getDocs, Timestamp,
 } from "https://www.gstatic.com/firebasejs/12.18.0/firebase-firestore.js";
 import { getFunctions, httpsCallable } from "https://www.gstatic.com/firebasejs/12.18.0/firebase-functions.js";
 
@@ -28,12 +28,13 @@ const S = {
   calSel: dayKey(Date.now()),
   adminTab: "members",
   manageSub: "up",
+  oldEvents: {},         // 我的戰績：120 天以前的揪團（依群組，打開戰績頁時才讀一次）
   matchId: new URLSearchParams(location.search).get("e") || "", // 比賽頁：揪團 ID
   mFormOpen: false,      // 比賽頁：是否顯示設定表單
   mForm: null,           // 比賽頁：設定表單內容
   scoreOpen: "",         // 比賽頁：正在輸入比分的場次       // 我管理的揪團：up 即將到來 / past 已結束
   homeTab: "list",       // 揪團頁分頁：list 近期揪團 / calendar 行事曆
-  myTab: "joined",       // 我的頁分頁：joined 我的報名 / manage 我管理的揪團
+  myTab: "joined",       // 我的頁分頁：joined 我的報名 / stats 我的戰績 / manage 我管理的揪團
   openEntries: new Set(),
   userQ: "",
   usersUnsub: null,
@@ -352,7 +353,7 @@ function render() {
   // 沒登入時，除了教學頁以外都顯示歡迎頁
   const view = !S.loggedIn && S.view !== "help" ? "landing" : S.view;
   const canManage = eventGroupsAll().length > 0;
-  const myTab = canManage ? S.myTab : "joined"; // 權限還沒載入時先顯示我的報名，但保留選擇
+  const myTab = S.myTab === "manage" && !canManage ? "joined" : S.myTab; // 權限還沒載入時先顯示我的報名，但保留選擇
   const key = view === "admin" ? `admin:${S.adminTab}:${isSuper() ? 1 : 0}`
     : view === "home" ? `home:${S.homeTab}`
     : view === "my" ? `my:${myTab}:${canManage ? 1 : 0}`
@@ -498,13 +499,15 @@ const SHELL = {
   },
   my() {
     const canManage = eventGroupsAll().length > 0;
-    const tab = canManage ? S.myTab : "joined";
-    const tabs = canManage ? `<div class="tabs">
+    const tab = S.myTab === "manage" && !canManage ? "joined" : S.myTab;
+    const tabs = `<div class="tabs">
         <button data-act="myTab" data-tab="joined" class="${tab === "joined" ? "active" : ""}">我的報名</button>
-        <button data-act="myTab" data-tab="manage" class="${tab === "manage" ? "active" : ""}">我管理的揪團</button>
-      </div>` : `<h2>我的報名</h2>`;
+        <button data-act="myTab" data-tab="stats" class="${tab === "stats" ? "active" : ""}">我的戰績</button>
+        ${canManage ? `<button data-act="myTab" data-tab="manage" class="${tab === "manage" ? "active" : ""}">我管理的揪團</button>` : ""}
+      </div>`;
     $app.innerHTML = tabs + (tab === "joined"
       ? `<div id="myUp" class="cards"></div><h3>過去的揪團</h3><div id="myPast" class="list"></div>`
+      : tab === "stats" ? `<div id="statsBox"></div>`
       : `${groupsWith((p) => p.create).length ? `<button class="primary" style="width:100%;margin-bottom:12px" data-act="newEvent">＋ 新增揪團</button>` : ""}
          <div id="formBox"></div>
          <div class="seg">
@@ -567,7 +570,7 @@ const SHELL = {
         <p class="row">${PADDLE}<span><b>揪團</b>：上方可切換「近期揪團」和「行事曆」。</span></p>
         <p>・近期揪團：列出即將到來的場次，可以直接報名或取消。</p>
         <p>・行事曆：用月曆查看場次，橘點是你已報名的場次；同一天報名的場次時間重疊時會提醒你。</p>
-        <p class="row">${ic("user")}<span><b>我的</b>：查看自己報名的場次與正取／候補狀態。</span></p>
+        <p class="row">${ic("user")}<span><b>我的</b>：「我的報名」看自己報名的場次與正取／候補狀態；「我的戰績」看比賽紀錄。</span></p>
         <p class="row">${ic("tools")}<span><b>管理</b>：群組管理員管理群組成員與權限（有權限的人才看得到）。</span></p>
       </div>
       <div class="panel">
@@ -604,7 +607,21 @@ const SHELL = {
         <p><b>主揪可以隨時</b></p>
         <p>・換人／修改設定：只重排還沒開打的場次，已打完的不變</p>
         <p>・結束比賽：還沒打的場次不列入計算（之後也能按「繼續比賽」）</p>
-        <p>・刪除比賽：所有場次和比分一起刪除，揪團本身不會刪除</p>
+        <p>・刪除比賽：所有場次和比分一起刪除（戰績也會一起扣除），揪團本身不會刪除</p>
+      </div>
+      <div class="panel">
+        <b class="row">${ic("people")}排名與戰績</b>
+        <p><b>排名</b>：比賽頁會即時顯示目前排名，依序比較 <b>勝率 → 分差 → 總得分</b>，三項都一樣就同名次。只計算已確認比分的場次，作廢和沒打的不算。</p>
+        <p><b>我的戰績</b>：「我的」→「我的戰績」，依群組分開統計勝率、勝負、分差，以及每次比賽的名次（會跟著上方群組選單）。點一次比賽可以看當天完整結果。</p>
+        <p class="muted">手動加入的名字（沒有 LINE 帳號）可以參加比賽、出現在當天排名，但不會有個人戰績。</p>
+      </div>
+      <div class="panel">
+        <b class="row">${ic("note")}發佈結果到群組</b>
+        <p>主揪按「結束比賽」後，在 LINE 群組輸入「<b>發佈結果</b>」，Bot 會貼出當天的「球敘總結」（排名）和「完成賽程」（每場比分）卡片。</p>
+        <p>・預設發佈最近一個有比賽的開打日，同一天有好幾場比賽會一起發佈</p>
+        <p>・以揪團的開打日期為準，打到過午夜也算開打那天</p>
+        <p>・同一天還有比賽沒結束時，只發佈已結束的；等它結束後可以再發佈一次</p>
+        <p>・要補發某一天：輸入「<b>發佈結果 11/18</b>」</p>
       </div>
       ${S.loggedIn ? "" : `<button class="primary" style="width:100%" data-act="login">用 LINE 登入</button>`}
     </div>`;
@@ -654,6 +671,7 @@ const UPDATE = {
   calendar() { updateCalendar(); }, // 舊名稱保留
   my() {
     if (S.myTab === "manage" && eventGroupsAll().length) { updateAdminEvents(); return; }
+    if (S.myTab === "stats") { updateStats(); return; }
     const now = Date.now();
     const mine = visibleEvents().filter((e) => (e.entries || []).some((x) => x.uid === S.uid));
     const up = mine.filter((e) => e.end > now);
@@ -985,11 +1003,86 @@ function updateAdminMembers() {
   }).join("") : `<div class="empty">還沒有成員<br><span class="muted">成員在群組裡發言或按字卡後就會出現</span></div>`;
 }
 
+
+// ---------- 我的戰績 ----------
+// 個人戰績依群組分開；手動加入的名字沒有 LINE 帳號，所以不會有個人戰績
+function loadOldEvents(gids) {
+  for (const gid of gids) {
+    if (S.oldEvents[gid]) continue;
+    S.oldEvents[gid] = "loading";
+    getDocs(query(collection(db, "events"), where("groupId", "==", gid), where("startAt", "<", sinceTs()), orderBy("startAt"), limit(1000)))
+      .then((snap) => { S.oldEvents[gid] = snap.docs.map(toEvent); })
+      .catch((err) => { console.warn("load old events", gid, err); S.oldEvents[gid] = []; })
+      .finally(() => { if (S.view === "my" && S.myTab === "stats") updateStats(); });
+  }
+}
+
+function statsForGroup(gid) {
+  const old = Array.isArray(S.oldEvents[gid]) ? S.oldEvents[gid] : [];
+  const seen = new Set();
+  const evs = [...S.events, ...old].filter((e) => {
+    if (e.groupId !== gid) return false;
+    if (seen.has(e.id)) return false;
+    seen.add(e.id);
+    return e.match && e.match.status !== "setup" && (e.match.players || []).some((p) => p.uid === S.uid);
+  });
+  const t = { played: 0, w: 0, l: 0, pf: 0, pa: 0 };
+  const list = [];
+  for (const e of evs) {
+    const rows = standings(e.match);
+    const me = rows.find((r) => r.uid === S.uid);
+    if (!me) continue;
+    for (const k of Object.keys(t)) t[k] += me[k];
+    list.push({ e, me, total: rows.length });
+  }
+  list.sort((a, b) => b.e.start - a.e.start);
+  return { t, list };
+}
+
+function updateStats() {
+  const box = document.getElementById("statsBox");
+  if (!box) return;
+  const groups = S.selGroup && S.selGroup !== "all"
+    ? S.groups.filter((g) => g.id === S.selGroup)
+    : S.groups.filter((g) => (g.members || []).includes(S.uid) && g.active !== false);
+  loadOldEvents(groups.map((g) => g.id));
+  const loading = groups.some((g) => S.oldEvents[g.id] === "loading");
+  const panels = groups.map((g) => ({ g, ...statsForGroup(g.id) })).filter((x) => x.list.length);
+  if (!panels.length) {
+    box.innerHTML = `<div class="empty">${MASCOT}${loading ? "讀取戰績中…" : "還沒有比賽紀錄<br><span class=\"muted\">參加「比賽模式」的場次後，戰績會出現在這裡</span>"}</div>`;
+    return;
+  }
+  box.innerHTML = panels.map(({ g, t, list }) => {
+    const rate = t.played ? Math.round((t.w / t.played) * 100) : 0;
+    return `<div class="panel mystats">
+      <div class="muted row">${ic("people", 15)}${esc(g.name)}</div>
+      <div class="tiles">
+        <div class="tile big"><b>${rate}%</b><span>勝率</span></div>
+        <div class="tile"><b>${t.w}-${t.l}</b><span>勝-負</span></div>
+        <div class="tile"><b>${t.played}</b><span>場數</span></div>
+        <div class="tile"><b class="${t.pf - t.pa > 0 ? "pos" : ""}">${signed(t.pf - t.pa)}</b><span>分差</span></div>
+      </div>
+      <p class="muted" style="margin:0">總得分 ${t.pf}｜總失分 ${t.pa}｜共 ${list.length} 次比賽</p>
+      <div class="hist">
+        ${list.map(({ e, me, total }) => `
+          <button class="hrow" data-act="openMatch" data-id="${e.id}">
+            <span class="hdate">${fmtDate(e.start)}</span>
+            <span class="htitle">${esc(e.title || "匹克球揪團")}${e.match.status === "running" ? ` <span class="badge open">進行中</span>` : ""}</span>
+            <span class="hrank">${MEDAL[me.rank] || `第 ${me.rank} 名`}<small>／${total} 人</small></span>
+            <span class="hrec">${me.w}勝${me.l}負 <span class="${me.diff > 0 ? "pos" : "neg"}">${signed(me.diff)}</span></span>
+          </button>`).join("")}
+      </div>
+    </div>`;
+  }).join("") + (loading ? `<p class="muted" style="text-align:center">讀取較早的紀錄中…</p>` : "")
+    + `<p class="muted" style="text-align:center">只計算已確認比分的場次，作廢的場次不算</p>`;
+}
+
 // ---------- 比賽模式 ----------
 const FMT = { singles: "單打", doubles: "雙打" };
 const TEAM_SIZE = { singles: 1, doubles: 2 };
 const M_STATUS = { setup: "準備中", running: "進行中", ended: "已結束" };
-const matchEvent = () => S.events.find((e) => e.id === S.matchId);
+const matchEvent = () => S.events.find((e) => e.id === S.matchId)
+  || Object.values(S.oldEvents).flatMap((x) => (Array.isArray(x) ? x : [])).find((e) => e.id === S.matchId);
 const mNames = (m) => new Map((m.players || []).map((p) => [p.uid, p.name]));
 const teamHtml = (m, team, names = mNames(m)) => team.map((u) => `<span class="${u === S.uid ? "me-name" : ""}">${esc(names.get(u) || "?")}</span>`).join(" / ");
 const inGame = (g) => [...g.a, ...g.b].includes(S.uid);
@@ -1152,8 +1245,10 @@ function updateMatch() {
       <div class="progress"><div style="width:${m.games.length ? Math.round((finished.length / m.games.length) * 100) : 0}%"></div></div>
       <p class="muted" style="margin-top:4px">已完成 ${doneN} 場${finished.length - doneN ? `、作廢 ${finished.length - doneN} 場` : ""}，共 ${m.games.length} 場</p>
       ${myNext && m.status === "running" ? `<div class="mynext">你的下一場：第 ${myNext.no} 場（${teamHtml(m, myNext.a, names)} vs ${teamHtml(m, myNext.b, names)}）</div>` : ""}
+      ${m.status === "ended" ? standingsHtml(m) : ""}
       ${m.status === "running" ? `<h3>比賽中</h3>${playing.length ? `<div class="courts">${playing.map((g) => courtCard(m, g, { manage, names })).join("")}</div>`
         : `<div class="empty">${pending.length ? "等待場地中…" : "全部場次都打完了！"}</div>`}` : ""}
+      ${m.status === "running" ? standingsHtml(m) : ""}
       ${pending.length ? `<h3>${m.status === "ended" ? "未進行" : "接下來"}（${pending.length}）</h3><div class="games">${pending.map((g) => gameRow(m, g, { manage, names })).join("")}</div>` : ""}
       ${finished.length ? `<h3>已完成（${finished.length}）</h3><div class="games">${finished.map((g) => gameRow(m, g, { manage, names })).join("")}</div>` : ""}
       ${countsHtml(m, names)}
@@ -1164,6 +1259,44 @@ function updateMatch() {
   box.innerHTML = head + body;
   for (const [id, v] of Object.entries(typed)) { const i = document.getElementById(id); if (i && v !== "") i.value = v; }
   if (focusId) document.getElementById(focusId)?.focus();
+}
+
+// 排名：只算已完成的場次；勝率 → 分差 → 總得分（與 LINE「發佈結果」相同）
+function standings(m) {
+  const rows = new Map((m.players || []).map((p) => [p.uid, { uid: p.uid, name: p.name, manual: !!p.manual, out: !!p.out, played: 0, w: 0, l: 0, pf: 0, pa: 0 }]));
+  for (const g of m.games || []) {
+    if (g.status !== "done") continue;
+    for (const [team, mine, theirs] of [[g.a, g.sa, g.sb], [g.b, g.sb, g.sa]]) {
+      for (const u of team) {
+        const r = rows.get(u);
+        if (!r) continue;
+        r.played += 1; r.pf += mine; r.pa += theirs;
+        if (mine > theirs) r.w += 1; else r.l += 1;
+      }
+    }
+  }
+  const list = [...rows.values()].filter((r) => r.played > 0);
+  for (const r of list) { r.diff = r.pf - r.pa; r.rate = r.w / r.played; }
+  list.sort((x, y) => y.rate - x.rate || y.diff - x.diff || y.pf - x.pf);
+  list.forEach((r, i) => {
+    const p = list[i - 1];
+    r.rank = p && p.rate === r.rate && p.diff === r.diff && p.pf === r.pf ? p.rank : i + 1;
+  });
+  return list;
+}
+
+const MEDAL = { 1: "🥇", 2: "🥈", 3: "🥉" };
+const signed = (n) => (n > 0 ? `+${n}` : String(n));
+function standingsHtml(m) {
+  const rows = standings(m);
+  if (!rows.length) return "";
+  return `<div class="panel stand">
+    <b class="mtitle">${ic("people")}${m.status === "ended" ? "最終排名" : "目前排名"}</b>
+    <div class="st-row st-head"><span>名次</span><span>球員</span><span>勝-負</span><span>勝率</span><span>分差</span><span>得分</span></div>
+    ${rows.map((r) => `<div class="st-row ${r.uid === S.uid ? "me" : ""} ${r.rank <= 3 ? "top" : ""}">
+      <span>${MEDAL[r.rank] || r.rank}</span><span class="nm">${esc(r.name)}</span><span>${r.w}-${r.l}</span><span>${Math.round(r.rate * 100)}%</span><span class="${r.diff > 0 ? "pos" : r.diff < 0 ? "neg" : ""}">${signed(r.diff)}</span><span>${r.pf}</span></div>`).join("")}
+    <p class="muted" style="margin:6px 0 0">排名依序比較：勝率 → 分差 → 總得分</p>
+  </div>`;
 }
 
 // 每人出賽次數

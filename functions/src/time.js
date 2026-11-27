@@ -39,4 +39,20 @@ function fmtRange(startMs, endMs) {
     : `${fmtDate(startMs)} ${fmtTime(startMs)}–${fmtDate(endMs)} ${fmtTime(endMs)}`;
 }
 
-module.exports = { fmtDate, fmtTime, fmtRange };
+// 台灣日期（年月日），用來把揪團依開打日分組
+function dayKey(ms) {
+  const p = parts(ms);
+  return `${p.year}-${String(p.month).padStart(2, "0")}-${String(p.day).padStart(2, "0")}`;
+}
+
+// 台灣時間某天 00:00 的毫秒數
+function taipeiMidnight(y, m, d) {
+  return Date.UTC(y, m - 1, d) - 8 * 3600e3;
+}
+
+function taipeiYMD(ms) {
+  const p = parts(ms);
+  return { y: Number(p.year), m: Number(p.month), d: Number(p.day) };
+}
+
+module.exports = { fmtDate, fmtTime, fmtRange, dayKey, taipeiMidnight, taipeiYMD };

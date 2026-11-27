@@ -371,4 +371,98 @@ function scoreConfirmMessage({ ev, game, names, sa, sb, groupName, uid }) {
   };
 }
 
-module.exports = { eventBubble, eventsCarousel, eventMessage, confirmMessage, createPreviewMessage, statusText, nameList, matchPickMessage, scoreConfirmMessage };
+
+// ---------- 比賽模式：發佈結果 ----------
+const MEDAL = { 1: "🥇", 2: "🥈", 3: "🥉" };
+const FORMAT_NAME = { singles: "單打", doubles: "雙打" };
+
+function resultHeader(title, sub, iconUrl) {
+  return {
+    type: "box", layout: "horizontal", backgroundColor: YELLOW, paddingAll: "14px", spacing: "md", alignItems: "center",
+    contents: [
+      ...(iconUrl ? [{ type: "image", url: iconUrl, size: "36px", aspectMode: "fit", flex: 0 }] : []),
+      { type: "box", layout: "vertical", contents: [
+        text(title, { weight: "bold", size: "lg" }),
+        text(sub, { size: "xs", color: NAVY }),
+      ] },
+    ],
+  };
+}
+
+function resultFooter(liffId, eventId) {
+  return {
+    type: "box", layout: "horizontal",
+    contents: [boxBtn("看完整結果", { type: "uri", label: "看完整結果", uri: `https://liff.line.me/${liffId}?view=match&e=${eventId}` })],
+  };
+}
+
+// 球敘總結：排名表
+function summaryBubble(ev, m, rows, liffId, iconUrl) {
+  const done = m.games.filter((g) => g.status === "done").length;
+  const cell = (t, flex, opts = {}) => text(t, { size: "sm", flex, wrap: false, ...opts });
+  const head = {
+    type: "box", layout: "horizontal", spacing: "sm",
+    contents: [cell("名次", 2, { color: GRAY, size: "xs" }), cell("球員", 6, { color: GRAY, size: "xs" }), cell("勝-負", 3, { color: GRAY, size: "xs", align: "center" }), cell("分差", 3, { color: GRAY, size: "xs", align: "end" })],
+  };
+  const shown = rows.slice(0, 24);
+  const body = shown.map((r) => ({
+    type: "box", layout: "horizontal", spacing: "sm", paddingTop: "4px", paddingBottom: "4px",
+    contents: [
+      cell(MEDAL[r.rank] || String(r.rank), 2, { weight: "bold", color: r.rank <= 3 ? ORANGE : NAVY }),
+      cell(r.name, 6, { weight: r.rank <= 3 ? "bold" : "regular" }),
+      cell(`${r.w}-${r.l}`, 3, { align: "center" }),
+      cell(r.diff > 0 ? `+${r.diff}` : String(r.diff), 3, { align: "end", color: r.diff > 0 ? ORANGE : r.diff < 0 ? GRAY : NAVY }),
+    ],
+  }));
+  if (rows.length > shown.length) body.push(text(`…還有 ${rows.length - shown.length} 人，請看完整結果`, { size: "xs", color: GRAY }));
+  return {
+    type: "bubble",
+    size: "mega",
+    header: resultHeader("球敘總結", `${ev.title || "匹克球揪團"}｜${FORMAT_NAME[m.format]}｜${rows.length} 人｜${done} 場`, iconUrl),
+    body: { type: "box", layout: "vertical", spacing: "xs", contents: [head, { type: "separator", color: LINE_GRAY, margin: "sm" }, ...(body.length ? body : [text("沒有完成的場次", { size: "sm", color: GRAY })]),
+      text("排名：勝率 → 分差 → 總得分", { size: "xxs", color: GRAY, margin: "lg" })] },
+    footer: resultFooter(liffId, ev.id),
+  };
+}
+
+// 完成賽程：每場比分
+function scheduleBubble(ev, m, liffId, iconUrl) {
+  const names = new Map((m.players || []).map((p) => [p.uid, p.name]));
+  const team = (t) => t.map((u) => names.get(u) || "?").join("/");
+  const games = m.games.filter((g) => g.status === "done" || g.status === "void").sort((a, b) => a.no - b.no);
+  const shown = games.slice(0, 30);
+  const rows = shown.map((g) => {
+    const v = g.status === "void";
+    const wa = !v && g.sa > g.sb;
+    const wb = !v && g.sb > g.sa;
+    return {
+      type: "box", layout: "horizontal", spacing: "sm", paddingTop: "3px", paddingBottom: "3px", alignItems: "center",
+      contents: [
+        text(`#${g.no}`, { size: "xxs", color: GRAY, flex: 2 }),
+        text(team(g.a), { size: "xs", flex: 7, align: "end", weight: wa ? "bold" : "regular", color: v ? GRAY : NAVY }),
+        text(v ? "作廢" : `${g.sa}:${g.sb}`, { size: "xs", flex: 4, align: "center", weight: "bold", color: v ? GRAY : ORANGE }),
+        text(team(g.b), { size: "xs", flex: 7, weight: wb ? "bold" : "regular", color: v ? GRAY : NAVY }),
+      ],
+    };
+  });
+  if (games.length > shown.length) rows.push(text(`…還有 ${games.length - shown.length} 場，請看完整結果`, { size: "xs", color: GRAY }));
+  return {
+    type: "bubble",
+    size: "mega",
+    header: resultHeader("完成賽程", `${ev.title || "匹克球揪團"}｜共 ${games.length} 場`, iconUrl),
+    body: { type: "box", layout: "vertical", spacing: "xs", contents: rows.length ? rows : [text("沒有完成的場次", { size: "sm", color: GRAY })] },
+    footer: resultFooter(liffId, ev.id),
+  };
+}
+
+// 同一天的多場比賽：依序放 [總結, 賽程, 總結, 賽程…]（最多 12 張）
+function resultsMessage(items, liffId, iconUrl, altText) {
+  const bubbles = [];
+  for (const it of items) {
+    bubbles.push(summaryBubble(it.ev, it.match, it.rows, liffId, iconUrl));
+    bubbles.push(scheduleBubble(it.ev, it.match, liffId, iconUrl));
+  }
+  return { type: "flex", altText, contents: { type: "carousel", contents: bubbles.slice(0, 12) } };
+}
+
+module.exports = { eventBubble, eventsCarousel, eventMessage, confirmMessage, createPreviewMessage, statusText, nameList, matchPickMessage, scoreConfirmMessage, resultsMessage };
