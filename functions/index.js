@@ -273,7 +273,7 @@ exports.adminRemoveEntry = onCall(async (req) => {
 // ---------- 群組管理員：成員 ----------
 
 // 列出群組成員（含名稱、頭像、權限、是否封鎖）：群組管理員或有人員封鎖權限的人可看
-exports.adminListGroupMembers = onCall(async (req) => {
+exports.adminListGroupMembers = onCall({ secrets: [LINE_CHANNEL_ACCESS_TOKEN] }, async (req) => {
   const { group } = await requireGroupPerm(req, cleanStr(req.data.groupId, 80), ["admin", "block"]);
   const ids = [...new Set([
     ...(group.members || []), ...(group.admins || []), ...(group.blocked || []),
@@ -281,11 +281,24 @@ exports.adminListGroupMembers = onCall(async (req) => {
   ])];
   const refs = ids.map((id) => db().doc(`users/${id}`));
   const snaps = refs.length ? await db().getAll(...refs) : [];
-  const members = snaps.map((s, i) => {
-    const u = s.exists ? s.data() : {};
+  const users = snaps.map((s) => (s.exists ? s.data() : null));
+
+  // 還沒有名字、而且還在群組裡的人：向 LINE 補查（每次最多 30 位，避免等太久）
+  const token = LINE_CHANNEL_ACCESS_TOKEN.value();
+  const missing = ids
+    .map((id, i) => ({ id, i }))
+    .filter(({ id, i }) => !(users[i] && users[i].displayName) && (group.members || []).includes(id))
+    .slice(0, 30);
+  await Promise.all(missing.map(async ({ id, i }) => {
+    const name = await syncMemberProfile(group.id, group.type, id, token, users[i]);
+    if (name) users[i] = { ...(users[i] || {}), ...(await core.getUser(id)) };
+  }));
+
+  const members = users.map((u0, i) => {
+    const u = u0 || {};
     return {
       uid: ids[i],
-      name: u.displayName || "（尚未登入過的用戶）",
+      name: u.displayName || "（查不到名字的用戶）",
       pictureUrl: u.pictureUrl || "",
       isGroupAdmin: (group.admins || []).includes(ids[i]),
       isSuper: u.role === "admin",
@@ -395,6 +408,25 @@ exports.lineWebhook = onRequest(
   }
 );
 
+/**
+ * 群組成員還沒有名字時，向 LINE 查詢名稱與頭像並存起來。
+ * 對方不需要加好友或授權；查不到就略過。回傳名稱（或空字串）。
+ */
+async function syncMemberProfile(gid, type, uid, token, knownUser) {
+  try {
+    const user = knownUser !== undefined ? knownUser : await core.getUser(uid);
+    if (user && user.displayName) return user.displayName;
+    const source = type === "room" ? { type: "room", roomId: gid, userId: uid } : { type: "group", groupId: gid, userId: uid };
+    const p = await line.getProfile(source, token);
+    if (!p.displayName) return "";
+    await core.upsertUser({ uid, displayName: p.displayName, pictureUrl: p.pictureUrl });
+    return p.displayName;
+  } catch (e) {
+    console.warn("syncMemberProfile failed", uid, e.message);
+    return "";
+  }
+}
+
 // 群組 / 多人聊天室的 ID（一對一聊天為 null）
 function chatGroupId(source) {
   if (!source) return null;
@@ -426,7 +458,9 @@ async function handleLineEvent(ev) {
   // 有人加入 / 離開群組
   if (ev.type === "memberJoined" && gid) {
     for (const m of (ev.joined && ev.joined.members) || []) {
-      if (m.userId) await core.ensureMember(gid, m.userId);
+      if (!m.userId) continue;
+      await core.ensureMember(gid, m.userId);
+      await syncMemberProfile(gid, ev.source.type, m.userId, token);
     }
     return;
   }
@@ -446,7 +480,9 @@ async function handleLineEvent(ev) {
       await core.registerGroup({ gid, type: ev.source.type, name: summary.name, pictureUrl: summary.pictureUrl });
       group = await core.getGroup(gid);
     }
+    const isNewMember = !(group.members || []).includes(userId);
     group = await core.ensureMember(gid, userId, group);
+    if (isNewMember) await syncMemberProfile(gid, ev.source.type, userId, token);
   }
 
   if (ev.type === "message" && ev.message.type === "text") {

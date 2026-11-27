@@ -14,7 +14,7 @@ const call = (name, data) => httpsCallable(fns, name)(data).then((r) => r.data);
 
 const DAY = 24 * 60 * 60 * 1000;
 const WD = ["日", "一", "二", "三", "四", "五", "六"];
-const VIEWS = ["home", "calendar", "my", "help", "admin"];
+const VIEWS = ["home", "my", "help", "admin"]; // 行事曆已併入「揪團」頁的分頁
 
 const S = {
   loggedIn: false,
@@ -26,7 +26,9 @@ const S = {
   shellKey: "",
   calMonth: startOfMonth(new Date()),
   calSel: dayKey(Date.now()),
-  adminTab: "events",
+  adminTab: "members",
+  homeTab: "list",       // 揪團頁分頁：list 近期揪團 / calendar 行事曆
+  myTab: "joined",       // 我的頁分頁：joined 我的報名 / manage 我管理的揪團
   openEntries: new Set(),
   userQ: "",
   usersUnsub: null,
@@ -111,7 +113,7 @@ function canManageEv(ev) {
   return p.manage || (p.create && ev.createdBy === S.uid);
 }
 const activeGroups = () => S.groups.filter((g) => g.active !== false);
-const isAdmin = () => isSuper() || adminGroups().length > 0; // 可以進入管理頁
+const isAdmin = () => isSuper() || memberGroupsAll().length > 0; // 可以進入管理頁（人員／群組管理）
 const findGroup = (gid) => S.groups.find((g) => g.id === gid);
 const groupName = (gid) => findGroup(gid)?.name || "（未分組）";
 const isBlockedIn = (gid) => (findGroup(gid)?.blocked || []).includes(S.uid);
@@ -130,12 +132,23 @@ function toast(msg) {
 
 // ---------- 導覽 ----------
 function getView() {
-  const v = new URLSearchParams(location.search).get("view");
+  const p = new URLSearchParams(location.search);
+  const v = p.get("view");
+  if (v === "calendar" || p.get("tab") === "calendar") S.homeTab = "calendar"; // 相容舊字卡
+  if (v === "calendar") return "home";
   return VIEWS.includes(v) ? v : "home";
+}
+// 切換頁內分頁時同步網址（重新整理後停在同一個分頁）
+function setTabParam(tab) {
+  const url = new URL(location.href);
+  if (tab) url.searchParams.set("tab", tab); else url.searchParams.delete("tab");
+  history.replaceState(null, "", url);
 }
 function go(v) {
   const url = new URL(location.href);
   url.searchParams.set("view", v);
+  url.searchParams.delete("tab");
+  if (v === "home" && S.homeTab === "calendar") url.searchParams.set("tab", "calendar");
   if (!S.loggedIn && v !== "help") {
     liff.login({ redirectUri: url.toString() });
     return;
@@ -330,7 +343,12 @@ function render() {
 
   // 沒登入時，除了教學頁以外都顯示歡迎頁
   const view = !S.loggedIn && S.view !== "help" ? "landing" : S.view;
-  const key = view === "admin" ? `admin:${S.adminTab}` : view;
+  const canManage = eventGroupsAll().length > 0;
+  const myTab = canManage ? S.myTab : "joined"; // 權限還沒載入時先顯示我的報名，但保留選擇
+  const key = view === "admin" ? `admin:${S.adminTab}:${isSuper() ? 1 : 0}`
+    : view === "home" ? `home:${S.homeTab}`
+    : view === "my" ? `my:${myTab}:${canManage ? 1 : 0}`
+    : view;
   if (S.shellKey !== key) {
     S.shellKey = key;
     SHELL[view]();
@@ -366,17 +384,17 @@ function groupBar(list = activeGroups()) {
 // （舊的群組切換列已改成 Header 的下拉選單）
 function fillGroupBar() {}
 
-// Header 的群組選單：在兩個以上群組時顯示；行事曆固定顯示全部群組，所以隱藏
+// Header 的群組選單：在兩個以上群組時顯示（教學頁隱藏），預設「全部群組」
 const $groupSel = document.getElementById("groupSel");
 function renderGroupSel() {
   const groups = activeGroups();
-  // 預設選第一個群組（網址帶的群組、上次選的群組優先）
-  if (groups.length && S.selGroup !== "all" && !groups.some((g) => g.id === S.selGroup)) S.selGroup = groups[0].id;
-  const show = S.loggedIn && groups.length >= 2 && !["calendar", "help"].includes(S.view);
+  // 預設「全部群組」（網址帶的群組、上次選的群組優先）
+  if (S.selGroup !== "all" && !groups.some((g) => g.id === S.selGroup)) S.selGroup = "all";
+  const show = S.loggedIn && groups.length >= 2 && S.view !== "help";
   $groupSel.classList.toggle("hidden", !show);
   if (!show) return;
-  const opts = groups.map((g) => `<option value="${esc(g.id)}">${esc(g.name)}</option>`).join("")
-    + `<option value="all">全部群組</option>`;
+  const opts = `<option value="all">全部群組</option>`
+    + groups.map((g) => `<option value="${esc(g.id)}">${esc(g.name)}</option>`).join("");
   if ($groupSel.dataset.opts !== opts) { $groupSel.innerHTML = opts; $groupSel.dataset.opts = opts; }
   $groupSel.value = S.selGroup;
 }
@@ -450,23 +468,37 @@ const SHELL = {
     </div>`;
   },
   home() {
-    $app.innerHTML = `<h2>近期揪團</h2><div id="groupBar"></div><div id="blockedNote"></div><div id="list" class="cards"></div>`;
-  },
-  calendar() {
-    $app.innerHTML = `
+    const tab = S.homeTab;
+    const tabs = `<div class="tabs">
+        <button data-act="homeTab" data-tab="list" class="${tab === "list" ? "active" : ""}">近期揪團</button>
+        <button data-act="homeTab" data-tab="calendar" class="${tab === "calendar" ? "active" : ""}">行事曆</button>
+      </div>`;
+    $app.innerHTML = tabs + `<div id="blockedNote"></div>` + (tab === "list"
+      ? `<div id="list" class="cards"></div>`
+      : `
       <div class="cal-head">
         <button class="small" data-act="calPrev">‹ 上個月</button>
         <h2 id="calTitle" style="margin:0"></h2>
         <button class="small" data-act="calNext">下個月 ›</button>
       </div>
-      <div id="groupBar"></div>
-      <p class="muted cal-legend">顯示你所有群組的揪團　<i class="lg reg"></i> 你已報名　<i class="lg"></i> 其他場次</p>
+      <p class="muted cal-legend"><span id="calScope"></span>　<i class="lg reg"></i> 你已報名　<i class="lg"></i> 其他場次</p>
       <div id="calGrid" class="cal-grid"></div>
       <h3 id="calDayTitle"></h3>
-      <div id="calList" class="cards"></div>`;
+      <div id="calList" class="cards"></div>`);
   },
   my() {
-    $app.innerHTML = `<h2>我的報名</h2><div id="groupBar"></div><div id="myUp" class="cards"></div><h3>過去的揪團</h3><div id="myPast" class="list"></div>`;
+    const canManage = eventGroupsAll().length > 0;
+    const tab = canManage ? S.myTab : "joined";
+    const tabs = canManage ? `<div class="tabs">
+        <button data-act="myTab" data-tab="joined" class="${tab === "joined" ? "active" : ""}">我的報名</button>
+        <button data-act="myTab" data-tab="manage" class="${tab === "manage" ? "active" : ""}">我管理的揪團</button>
+      </div>` : `<h2>我的報名</h2>`;
+    $app.innerHTML = tabs + (tab === "joined"
+      ? `<div id="myUp" class="cards"></div><h3>過去的揪團</h3><div id="myPast" class="list"></div>`
+      : `${groupsWith((p) => p.create).length ? `<button class="primary" style="width:100%;margin-bottom:12px" data-act="newEvent">＋ 新增揪團</button>` : ""}
+         <div id="formBox"></div>
+         <h3>即將到來</h3><div id="upList" class="list"></div>
+         <h3>已結束（近 120 天）</h3><div id="pastList" class="list"></div>`);
   },
   help() {
     $app.innerHTML = `
@@ -475,7 +507,7 @@ const SHELL = {
       <div class="panel">
         <b>在 LINE 群組報名</b>
         <ol>
-          <li>在群組輸入「<b>揪團</b>」，會出現最近 5 場的揪團字卡</li>
+          <li>在群組輸入「<b>揪團</b>」，會出現近期的揪團字卡（顯示幾場由群組管理員設定，預設 5 場）</li>
           <li>左右滑動找到想打的那一場</li>
           <li>按「<b>報名 +1</b>」或「<b>取消 -1</b>」，Bot 會跳出確認視窗</li>
           <li>由<b>你本人</b>按「確定報名／確定取消」才會生效，別人按無效（一人一位，幫朋友報名請他自己按）</li>
@@ -514,33 +546,36 @@ const SHELL = {
       </div>
       <div class="panel">
         <b>網站功能</b>
-        <p class="row">${PADDLE}揪團：查看並報名近期場次</p>
-        <p class="row">${ic("calendar")}行事曆：用月曆查看所有群組的場次</p>
-        <p class="row">${ic("user")}我的：查看自己報名的場次與正取／候補狀態</p>
+        <p class="row">${PADDLE}<span><b>揪團</b>：上方可切換「近期揪團」和「行事曆」。</span></p>
+        <p>・近期揪團：列出即將到來的場次，可以直接報名或取消。</p>
+        <p>・行事曆：用月曆查看場次，橘點是你已報名的場次；同一天報名的場次時間重疊時會提醒你。</p>
+        <p class="row">${ic("user")}<span><b>我的</b>：查看自己報名的場次與正取／候補狀態。</span></p>
+        <p class="row">${ic("tools")}<span><b>管理</b>：群組管理員管理群組成員與權限（有權限的人才看得到）。</span></p>
+      </div>
+      <div class="panel">
+        <b class="row">${ic("people")}切換群組</b>
+        <p>你在兩個以上的群組時，畫面最上方「打球啦」右邊會出現群組選單。預設顯示「全部群組」，也可以只看某一個群組；「近期揪團」、「行事曆」和「我的」都會跟著選單顯示。</p>
+      </div>
+      <div class="panel">
+        <b class="row">${ic("note")}我管理的揪團（有開團或揪團管理權限的人）</b>
+        <p>到「<b>我的</b>」頁，上方切換到「<b>我管理的揪團</b>」，就可以：</p>
+        <p>・新增揪團、編輯、複製到下週、刪除</p>
+        <p>・查看名單，輸入名字新增人員或刪除人員</p>
+        <p>・關閉／開放報名</p>
+        <p class="muted">有「開啟揪團」權限的人可以管理自己開的團；有「揪團管理」權限的人可以管理群組內所有揪團。</p>
       </div>
       ${S.loggedIn ? "" : `<button class="primary" style="width:100%" data-act="login">用 LINE 登入</button>`}
     </div>`;
   },
   admin() {
-    // 沒有對應權限的分頁自動切到可用的分頁
-    if (S.adminTab === "events" && !eventGroupsAll().length && memberGroupsAll().length) S.adminTab = "members";
-    if (S.adminTab === "members" && !memberGroupsAll().length && eventGroupsAll().length) S.adminTab = "events";
-    if (S.adminTab === "users" && !isSuper()) S.adminTab = "events";
-    S.shellKey = `admin:${S.adminTab}`;
-    const tab = S.adminTab;
+    // 管理頁只負責人員與群組；揪團管理已移到「我的」頁
+    const tab = S.adminTab === "users" && isSuper() ? "users" : "members";
     $app.innerHTML = `
       <div class="tabs">
-        ${eventGroupsAll().length ? `<button data-act="tab" data-tab="events" class="${tab === "events" ? "active" : ""}">揪團管理</button>` : ""}
-        ${memberGroupsAll().length ? `<button data-act="tab" data-tab="members" class="${tab === "members" ? "active" : ""}">群組成員</button>` : ""}
+        <button data-act="tab" data-tab="members" class="${tab === "members" ? "active" : ""}">群組成員</button>
         ${isSuper() ? `<button data-act="tab" data-tab="users" class="${tab === "users" ? "active" : ""}">總管理員</button>` : ""}
       </div>
-      ${tab === "events"
-        ? `<div id="groupBar"></div>
-           ${groupsWith((p) => p.create).length ? `<button class="primary" style="width:100%;margin-bottom:12px" data-act="newEvent">＋ 新增揪團</button>` : ""}
-           <div id="formBox"></div>
-           <h3>即將到來</h3><div id="upList" class="list"></div>
-           <h3>已結束（近 120 天）</h3><div id="pastList" class="list"></div>`
-        : tab === "members"
+      ${tab === "members"
         ? `<div class="panel form">
              <label>選擇群組<select id="memberGroup"></select></label>
              <label class="check" id="inactiveToggle"><input type="checkbox" id="showInactive" ${S.showInactive ? "checked" : ""}> 顯示 Bot 已離開的群組</label>
@@ -564,24 +599,55 @@ const SHELL = {
 
 const UPDATE = {
   home() {
+    if (S.homeTab === "calendar") { updateCalendar(); updateBlockedNote(); return; }
     const now = Date.now();
-    fillGroupBar();
     const list = visibleEvents().filter((e) => e.start > now);
-    const blockedIn = S.groups.filter((g) => (g.blocked || []).includes(S.uid)).map((g) => g.name);
-    document.getElementById("blockedNote").innerHTML = blockedIn.length
-      ? `<div class="panel" style="color:var(--red)">你已被「${esc(blockedIn.join("、"))}」的管理員停權，暫時無法在該群組報名。</div>` : "";
+    updateBlockedNote();
     let empty = `${MASCOT}目前沒有即將到來的揪團<br><span class="muted">敲敲主揪，或等下一場開團吧！</span>`;
     if (S.me && !S.groups.length) {
       empty = `${MASCOT}你還沒有加入任何群組<br><span class="muted">在有「打球啦」的 LINE 群組裡輸入「揪團」，<br>或從群組的揪團字卡點進來，就會出現該群組的場次。</span>`;
     }
     document.getElementById("list").innerHTML = list.length ? list.map(eventCard).join("") : `<div class="empty">${empty}</div>`;
   },
-  calendar() {
+  calendar() { updateCalendar(); }, // 舊名稱保留
+  my() {
+    if (S.myTab === "manage" && eventGroupsAll().length) { updateAdminEvents(); return; }
+    const now = Date.now();
+    const mine = visibleEvents().filter((e) => (e.entries || []).some((x) => x.uid === S.uid));
+    const up = mine.filter((e) => e.end > now);
+    const past = mine.filter((e) => e.end <= now).reverse();
+    document.getElementById("myUp").innerHTML = up.length ? up.map(eventCard).join("") : `<div class="empty">${MASCOT}還沒有報名任何揪團</div>`;
+    document.getElementById("myPast").innerHTML = past.length
+      ? past.map((e) => {
+          const p = myPos(e);
+          return `<div class="item"><div class="top"><b>${esc(e.title || "匹克球揪團")}</b><span class="muted">${p?.type === "main" ? "正取" : "候補"}</span></div><div class="muted">${fmtRange(e.start, e.end)}｜${esc(e.location)}</div></div>`;
+        }).join("")
+      : `<div class="empty">沒有紀錄</div>`;
+  },
+  help() {},
+  admin() {
+    if (!isAdmin()) return;
+    if (S.adminTab === "users" && isSuper()) updateAdminUsers();
+    else updateAdminMembers();
+  },
+};
+
+function updateBlockedNote() {
+  const el = document.getElementById("blockedNote");
+  if (!el) return;
+  const blockedIn = S.groups.filter((g) => (g.blocked || []).includes(S.uid)).map((g) => g.name);
+  el.innerHTML = blockedIn.length
+    ? `<div class="panel" style="color:var(--red)">你已被「${esc(blockedIn.join("、"))}」的管理員停權，暫時無法在該群組報名。</div>` : "";
+}
+
+// 行事曆：跟著 Header 的群組選單顯示（預設「全部群組」）
+function updateCalendar() {
     const m = S.calMonth;
     document.getElementById("calTitle").textContent = `${m.getFullYear()} 年 ${m.getMonth() + 1} 月`;
-    // 行事曆固定顯示所有群組的揪團，避免報名日期衝突
+    const showAll = S.selGroup === "all" || activeGroups().length < 2;
+    document.getElementById("calScope").textContent = showAll ? "顯示你所有群組的揪團" : `顯示「${groupName(S.selGroup)}」的揪團`;
     const byDay = {};
-    for (const e of S.events) (byDay[dayKey(e.start)] ||= []).push(e);
+    for (const e of visibleEvents()) (byDay[dayKey(e.start)] ||= []).push(e);
     const isMine = (e) => (e.entries || []).some((x) => x.uid === S.uid);
 
     const first = new Date(m.getFullYear(), m.getMonth(), 1);
@@ -610,29 +676,7 @@ const UPDATE = {
     const clash = mine.some((a, i) => mine.some((b, j) => i < j && a.start < b.end && b.start < a.end));
     const warn = clash ? `<div class="panel" style="color:var(--red)">⚠️ 這天你報名的揪團時間有重疊，請確認是否都能參加。</div>` : "";
     document.getElementById("calList").innerHTML = warn + (list.length ? list.map(eventCard).join("") : `<div class="empty">這天沒有揪團</div>`);
-  },
-  my() {
-    const now = Date.now();
-    fillGroupBar();
-    const mine = visibleEvents().filter((e) => (e.entries || []).some((x) => x.uid === S.uid));
-    const up = mine.filter((e) => e.end > now);
-    const past = mine.filter((e) => e.end <= now).reverse();
-    document.getElementById("myUp").innerHTML = up.length ? up.map(eventCard).join("") : `<div class="empty">${MASCOT}還沒有報名任何揪團</div>`;
-    document.getElementById("myPast").innerHTML = past.length
-      ? past.map((e) => {
-          const p = myPos(e);
-          return `<div class="item"><div class="top"><b>${esc(e.title || "匹克球揪團")}</b><span class="muted">${p?.type === "main" ? "正取" : "候補"}</span></div><div class="muted">${fmtRange(e.start, e.end)}｜${esc(e.location)}</div></div>`;
-        }).join("")
-      : `<div class="empty">沒有紀錄</div>`;
-  },
-  help() {},
-  admin() {
-    if (!isAdmin()) return;
-    if (S.adminTab === "events") updateAdminEvents();
-    else if (S.adminTab === "members") updateAdminMembers();
-    else if (isSuper()) updateAdminUsers();
-  },
-};
+}
 
 // ---------- 管理後台：揪團 ----------
 function updateAdminEvents() {
@@ -812,7 +856,7 @@ async function loadMembers(force = false) {
   UPDATE.admin();
   try {
     const r = await call("adminListGroupMembers", { groupId: gid });
-    S.groupMembers[gid] = r.members;
+    S.groupMembers[gid] = r?.members || [];
   } catch (err) {
     toast(`⚠️ ${err.message}`);
     S.groupMembers[gid] = [];
@@ -930,9 +974,11 @@ $app.addEventListener("click", async (e) => {
       });
       break;
     }
-    case "calPrev": S.calMonth = new Date(S.calMonth.getFullYear(), S.calMonth.getMonth() - 1, 1); UPDATE.calendar(); break;
-    case "calNext": S.calMonth = new Date(S.calMonth.getFullYear(), S.calMonth.getMonth() + 1, 1); UPDATE.calendar(); break;
-    case "calDay": S.calSel = el.dataset.day; UPDATE.calendar(); break;
+    case "homeTab": S.homeTab = el.dataset.tab; setTabParam(S.homeTab === "calendar" ? "calendar" : ""); render(); break;
+    case "myTab": S.myTab = el.dataset.tab; render(); break;
+    case "calPrev": S.calMonth = new Date(S.calMonth.getFullYear(), S.calMonth.getMonth() - 1, 1); updateCalendar(); break;
+    case "calNext": S.calMonth = new Date(S.calMonth.getFullYear(), S.calMonth.getMonth() + 1, 1); updateCalendar(); break;
+    case "calDay": S.calSel = el.dataset.day; updateCalendar(); break;
     case "tab": S.adminTab = el.dataset.tab; render(); break;
     case "newEvent": openForm(null); break;
     case "editEvent": openForm(ev); break;

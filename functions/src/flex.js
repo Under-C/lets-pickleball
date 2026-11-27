@@ -153,7 +153,7 @@ function eventBubble(ev, liffId, iconUrl) {
           spacing: "sm",
           contents: [
             boxBtn("教學", { type: "uri", label: "教學", uri: `${liffBase}?view=help${g}` }),
-            boxBtn("行事曆", { type: "uri", label: "行事曆", uri: `${liffBase}?view=calendar${g}` },
+            boxBtn("行事曆", { type: "uri", label: "行事曆", uri: `${liffBase}?view=home&tab=calendar${g}` },
               { icon: base ? iconOf(base, "calendar") : undefined }),
           ],
         },
