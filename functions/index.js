@@ -511,16 +511,13 @@ async function handleLineEvent(ev) {
       await handleCreateCommand(ev, msg, gid, group, userId, sayText);
       return;
     }
-    // 比賽比分：只在一對一聊天處理，避免干擾群組
-    if (!gid && userId && SCORE_KEYWORDS.includes(msg)) {
-      await handleScoreStart(ev, userId, sayText, liffId, token);
+    // 比賽比分：私訊或群組都可以（群組只列出這個群組的場次）
+    if (userId && SCORE_KEYWORDS.includes(msg)) {
+      await handleScoreStart(ev, userId, gid, sayText, liffId, token);
       return;
     }
-    const sm = !gid && userId ? msg.match(SCORE_RE) : null;
-    if (sm) {
-      await handleScoreInput(ev, userId, Number(sm[1]), Number(sm[2]), sayText, token);
-      return;
-    }
+    const sm = userId ? msg.match(SCORE_RE) : null;
+    if (sm && (await handleScoreInput(ev, userId, gid, Number(sm[1]), Number(sm[2]), sayText, token))) return;
     if (LIST_KEYWORDS.includes(msg)) {
       let list;
       if (gid) {
@@ -555,7 +552,7 @@ async function handleLineEvent(ev) {
       return;
     }
     if (["mpick", "mredo", "msend"].includes(action) && userId) {
-      await handleScorePostback(ev, action, params, userId, sayText, token);
+      await handleScorePostback(ev, action, params, userId, gid, sayText, token);
       return;
     }
     // 「先不要 / 按錯了」：不需要回覆
@@ -753,10 +750,14 @@ const SCORE_STATE_MS = 15 * 60 * 1000; // 選好場次後 15 分鐘內輸入比�
 const stateRef = (uid) => db().doc(`chatStates/${uid}`);
 
 // 這個人現在可以輸入比分的場次：自己在場上的，或有管理權限的揪團裡所有進行中的場次
-async function scorableGames(userId) {
+// onlyGid：在群組裡輸入時，只看這個群組
+async function scorableGames(userId, onlyGid) {
   const user = await core.getUser(userId);
   let groups;
-  if (core.isSuper(user)) {
+  if (onlyGid) {
+    const g = await core.getGroup(onlyGid);
+    groups = g ? [g] : [];
+  } else if (core.isSuper(user)) {
     const snap = await db().collection("groups").where("active", "==", true).get();
     groups = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
   } else {
@@ -790,24 +791,33 @@ async function scorableGames(userId) {
   return items;
 }
 
-function scorePrompt(it) {
+function scorePrompt(it, who) {
   const g = it.game;
-  return `🏓 ${it.groupName ? it.groupName + "｜" : ""}${it.ev.title || "匹克球揪團"}\n場地 ${g.court}｜第 ${g.no} 場\n\nA 隊：${match.teamName({ players: [] }, g.a, it.names)}\nB 隊：${match.teamName({ players: [] }, g.b, it.names)}\n\n請輸入比分（A 隊在前），例如：11-7`;
+  return `${who ? `${who}，` : ""}🏓 ${it.groupName ? it.groupName + "｜" : ""}${it.ev.title || "匹克球揪團"}\n場地 ${g.court}｜第 ${g.no} 場\n\nA 隊：${match.teamName({ players: [] }, g.a, it.names)}\nB 隊：${match.teamName({ players: [] }, g.b, it.names)}\n\n請輸入比分（A 隊在前），例如：11-7`;
 }
 
-async function setScoreState(userId, it) {
-  await stateRef(userId).set({ eventId: it.ev.id, gameId: it.game.id, expiresAt: Date.now() + SCORE_STATE_MS });
+// 記住「這個人在哪個聊天室選了哪一場」；chat = 群組 ID 或 "user"（私訊）
+async function setScoreState(userId, it, gid) {
+  await stateRef(userId).set({ eventId: it.ev.id, gameId: it.game.id, chat: gid || "user", expiresAt: Date.now() + SCORE_STATE_MS });
 }
 
-async function handleScoreStart(ev, userId, sayText, liffId, token) {
-  const items = await scorableGames(userId);
+// 群組裡的回覆加上名字，讓大家知道是誰在輸入
+async function whoInGroup(userId, gid) {
+  if (!gid) return "";
+  const u = await core.getUser(userId);
+  return (u && u.displayName) || "";
+}
+
+async function handleScoreStart(ev, userId, gid, sayText, liffId, token) {
+  const items = await scorableGames(userId, gid);
+  const who = await whoInGroup(userId, gid);
   if (!items.length) {
-    await sayText("目前沒有你可以輸入比分的場次。\n比賽進行中時，場上的參賽者或該場的管理者可以在這裡輸入比分。");
+    await sayText(`${who ? `${who}，` : ""}目前沒有你可以輸入比分的場次。\n比賽進行中時，場上的參賽者或該場的管理者可以輸入比分。`);
     return;
   }
   if (items.length === 1) {
-    await setScoreState(userId, items[0]);
-    await sayText(scorePrompt(items[0]));
+    await setScoreState(userId, items[0], gid);
+    await sayText(scorePrompt(items[0], who));
     return;
   }
   await line.reply(ev.replyToken, matchPickMessage(items, liffId), token);
@@ -829,12 +839,15 @@ async function loadScorable(userId, eventId, gameId) {
   return { it: { ev, game: g, names: match.nameMap(m), mine, groupName: group && group.name } };
 }
 
-async function handleScoreInput(ev, userId, sa, sb, sayText, token) {
+// 回傳 true = 已處理；群組裡沒有選場次的人打數字（一般聊天）不回應
+async function handleScoreInput(ev, userId, gid, sa, sb, sayText, token) {
   const st = await stateRef(userId).get();
   const s = st.exists ? st.data() : null;
-  if (!s || s.expiresAt < Date.now()) {
+  const valid = s && s.expiresAt >= Date.now() && (s.chat || "user") === (gid || "user");
+  if (!valid) {
+    if (gid) return false;
     await sayText("請先輸入「比分」，選擇要輸入的場次");
-    return;
+    return true;
   }
   const r = await loadScorable(userId, s.eventId, s.gameId);
   if (r.error) {
@@ -844,19 +857,26 @@ async function handleScoreInput(ev, userId, sa, sb, sayText, token) {
   }
   if (sa === sb) {
     await sayText("⚠️ 比分不能平手，請重新輸入，例如：11-7");
-    return;
+    return true;
   }
-  await line.reply(ev.replyToken, scoreConfirmMessage({ ...r.it, sa, sb }), token);
+  await line.reply(ev.replyToken, scoreConfirmMessage({ ...r.it, sa, sb, uid: userId }), token);
+  return true;
 }
 
-async function handleScorePostback(ev, action, params, userId, sayText, token) {
+async function handleScorePostback(ev, action, params, userId, gid, sayText, token) {
   const eventId = params.get("e");
   const gameId = params.get("g");
+  // 確認卡上的按鈕只有輸入比分的本人按才有效（群組裡大家都看得到）
+  if ((action === "msend" || action === "mredo") && params.get("u") && params.get("u") !== userId) {
+    await sayText("⚠️ 這個確認按鈕不是給你的喔，要輸入比分請自己傳「比分」");
+    return;
+  }
   if (action === "mpick" || action === "mredo") {
     const r = await loadScorable(userId, eventId, gameId);
-    if (r.error) { await sayText(`⚠️ ${r.error}`); return; }
-    await setScoreState(userId, r.it);
-    await sayText(scorePrompt(r.it));
+    const who = await whoInGroup(userId, gid);
+    if (r.error) { await sayText(`⚠️ ${who ? `${who}：` : ""}${r.error}`); return; }
+    await setScoreState(userId, r.it, gid);
+    await sayText(scorePrompt(r.it, who));
     return;
   }
   // msend：送出比分
@@ -871,7 +891,8 @@ async function handleScorePostback(ev, action, params, userId, sayText, token) {
     const before = new Set(((r.ev.match && r.ev.match.games) || []).filter((x) => x.status === "playing").map((x) => x.id));
     const started = m.games.filter((x) => x.status === "playing" && !before.has(x.id)).sort((x, y) => x.court - y.court);
     const left = m.games.filter((x) => x.status === "pending" || x.status === "playing").length;
-    let t = `✅ 第 ${g.no} 場比分已送出\n${match.teamName(m, g.a, names)}　${sa}\n${match.teamName(m, g.b, names)}　${sb}`;
+    const who = await whoInGroup(userId, gid);
+    let t = `✅ ${who ? `${who} 送出` : ""}第 ${g.no} 場比分${who ? "" : "已送出"}\n${match.teamName(m, g.a, names)}　${sa}\n${match.teamName(m, g.b, names)}　${sb}`;
     if (started.length) t += `\n\n🏓 接著開打：\n${started.map((x) => `場地 ${x.court}：${match.teamName(m, x.a, names)} vs ${match.teamName(m, x.b, names)}`).join("\n")}`;
     else if (!left) t += "\n\n🎉 全部場次都打完了！主揪可以到網站按「結束比賽」";
     const myNext = m.games.filter((x) => x.status === "pending" && [...x.a, ...x.b].includes(userId)).sort((x, y) => x.no - y.no)[0];

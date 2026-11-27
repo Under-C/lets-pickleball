@@ -335,7 +335,7 @@ function matchPickMessage(items, liffId) {
   };
 }
 
-function scoreConfirmMessage({ ev, game, names, sa, sb, groupName }) {
+function scoreConfirmMessage({ ev, game, names, sa, sb, groupName, uid }) {
   const row = (team, score, win) => ({
     type: "box", layout: "horizontal", alignItems: "center",
     contents: [
@@ -363,8 +363,8 @@ function scoreConfirmMessage({ ev, game, names, sa, sb, groupName }) {
       footer: {
         type: "box", layout: "horizontal", spacing: "sm",
         contents: [
-          boxBtn("重新輸入", { type: "postback", label: "重新輸入", data: `a=mredo&e=${ev.id}&g=${game.id}`, displayText: "重新輸入" }),
-          boxBtn("確認比分無誤", { type: "postback", label: "確認比分無誤", data: `a=msend&e=${ev.id}&g=${game.id}&sa=${sa}&sb=${sb}`, displayText: "確認比分無誤" }, { bg: ORANGE_FILL }),
+          boxBtn("重新輸入", { type: "postback", label: "重新輸入", data: `a=mredo&e=${ev.id}&g=${game.id}&u=${uid}`, displayText: "重新輸入" }),
+          boxBtn("確認比分無誤", { type: "postback", label: "確認比分無誤", data: `a=msend&e=${ev.id}&g=${game.id}&sa=${sa}&sb=${sb}&u=${uid}`, displayText: "確認比分無誤" }, { bg: ORANGE_FILL }),
         ],
       },
     },
