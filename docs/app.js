@@ -693,17 +693,20 @@ function updateAdminEvents() {
       <div class="entry"><span>${i < e.capacity ? `正取 ${i + 1}` : `候補 ${i - e.capacity + 1}`}｜${esc(x.name)}${x.manual ? ` <span class="muted">（管理員新增）</span>` : ""}</span>
       <button class="small danger" data-act="removeEntry" data-id="${e.id}" data-uid="${esc(x.uid)}" data-name="${esc(x.name)}">刪除</button></div>`).join("");
     const isOpen = e.status === "open";
+    const ended = e.end <= now;
+    const badge = ended ? `<span class="badge closed">已結束</span>`
+      : isOpen ? `<span class="badge open">報名中</span>` : `<span class="badge closed">已截止</span>`;
     return `
     <div class="item">
       ${mine.length > 1 || !e.groupId ? `<div class="muted row">${ic("people", 15)}${esc(groupName(e.groupId))}</div>` : ""}
-      <div class="top"><b>${esc(e.title || "匹克球揪團")}</b>${isOpen ? `<span class="badge open">報名中</span>` : `<span class="badge closed">已截止</span>`}</div>
+      <div class="top"><b>${esc(e.title || "匹克球揪團")}</b>${badge}</div>
       <div class="muted">${fmtRange(e.start, e.end)}｜${esc(e.location)}${e.createdBy === S.uid ? "｜你開的團" : ""}</div>
       <div class="row">${ic("people", 16)}<span>正取 ${main.length}/${e.capacity}，候補 ${wait.length}${e.cancelLock24h ? "｜24 小時內不可取消" : ""}</span></div>
       <div class="acts">
         <button class="small" data-act="editEvent" data-id="${e.id}">編輯</button>
         ${permsIn(findGroup(e.groupId)).create ? `<button class="small" data-act="copyEvent" data-id="${e.id}">複製</button>` : ""}
         <button class="small" data-act="toggleEntries" data-id="${e.id}">${open ? "收起名單" : `名單 (${(e.entries || []).length})`}</button>
-        <button class="small ${isOpen ? "" : "primary"}" data-act="toggleStatus" data-id="${e.id}">${isOpen ? "關閉報名" : "開放報名"}</button>
+        ${ended ? "" : `<button class="small ${isOpen ? "" : "primary"}" data-act="toggleStatus" data-id="${e.id}">${isOpen ? "關閉報名" : "開放報名"}</button>`}
         <button class="small danger" data-act="deleteEvent" data-id="${e.id}">刪除揪團</button>
       </div>
       ${open ? `<div>
