@@ -465,7 +465,7 @@ function eventCard(ev) {
       ${main.length ? `<div class="names">正取：${main.map((e) => esc(e.name)).join("、")}</div>` : ""}
       ${wait.length ? `<div class="names wait">候補：${wait.map((e) => esc(e.name)).join("、")}</div>` : ""}
       ${ev.note ? `<div class="row">${ic("note")}<span>${esc(ev.note)}</span></div>` : ""}
-      ${ev.cancelLock24h ? `<div class="row lock">${ic("clock", 16)}<span>開打前 24 小時內不可取消正取</span></div>` : ""}
+      ${ev.cancelLock24h ? `<div class="row lock">${ic("clock", 16)}<span>開打前 12 小時內不可取消正取</span></div>` : ""}
       ${mine ? `<div>${mine}</div>` : ""}
     </div>
     <div class="card-foot">
@@ -572,7 +572,7 @@ const SHELL = {
       </div>
       <div class="panel">
         <b>取消規則</b>
-        <p>有標示「開打前 24 小時內不可取消正取」的場次，開打前 24 小時內無法自行取消正取，請聯繫管理員。</p>
+        <p>有標示「開打前 12 小時內不可取消正取」的場次，開打前 12 小時內無法自行取消正取，請聯繫管理員。</p>
         <p>候補的人隨時都可以取消。</p>
       </div>
       <div class="panel">
@@ -790,7 +790,7 @@ function updateAdminEvents() {
       ${mine.length > 1 || !e.groupId ? `<div class="muted row">${ic("people", 15)}${esc(groupName(e.groupId))}</div>` : ""}
       <div class="top"><b>${esc(e.title || "匹克球揪團")}</b>${badge}</div>
       <div class="muted">${fmtRange(e.start, e.end)}｜${esc(e.location)}${e.createdBy === S.uid ? "｜你開的團" : ""}</div>
-      <div class="row">${ic("people", 16)}<span>正取 ${main.length}/${e.capacity}，候補 ${wait.length}${e.cancelLock24h ? "｜24 小時內不可取消" : ""}</span></div>
+      <div class="row">${ic("people", 16)}<span>正取 ${main.length}/${e.capacity}，候補 ${wait.length}${e.cancelLock24h ? "｜12 小時內不可取消" : ""}</span></div>
       <div class="acts">
         <button class="small" data-act="editEvent" data-id="${e.id}">編輯</button>
         ${permsIn(findGroup(e.groupId)).create ? `<button class="small" data-act="copyEvent" data-id="${e.id}">複製</button>` : ""}
@@ -873,7 +873,7 @@ function openForm(ev, { copy = false } = {}) {
     </div>
     <label>人數上限 *<input type="number" name="capacity" min="1" max="200" required value="${base.capacity || 8}"></label>
     <label>備註<input name="note" maxlength="200" value="${esc(base.note || "")}" placeholder="新手友善"></label>
-    <label class="check"><input type="checkbox" name="cancelLock24h" ${base.cancelLock24h === false ? "" : "checked"}> 開打前 24 小時內不可取消正取</label>
+    <label class="check"><input type="checkbox" name="cancelLock24h" ${base.cancelLock24h === false ? "" : "checked"}> 開打前 12 小時內不可取消正取</label>
     <label>狀態<select name="status">
       <option value="open" ${base.status !== "closed" ? "selected" : ""}>開放報名</option>
       <option value="closed" ${base.status === "closed" ? "selected" : ""}>關閉報名</option>

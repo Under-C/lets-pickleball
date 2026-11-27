@@ -106,7 +106,7 @@ function eventBubble(ev, liffId, iconUrl) {
     note.margin = "md";
     body.push(note);
   }
-  if (ev.cancelLock24h) body.push(iconRow(base, "clock", "開打前 24 小時內不可取消正取", { size: "xxs", color: GRAY }, "xs"));
+  if (ev.cancelLock24h) body.push(iconRow(base, "clock", "開打前 12 小時內不可取消正取", { size: "xxs", color: GRAY }, "xs"));
 
   const isOpen = ev.status === "open";
   return {
@@ -243,7 +243,7 @@ function createPreviewMessage(data, groups, draftId, iconUrl) {
     row("人數", `${data.capacity} 人`),
     row("備註", data.note),
     { type: "separator", margin: "md", color: LINE_GRAY },
-    text("預設：開打前 24 小時內不可取消正取\n要修改內容請重新傳送指令，或到網站管理頁編輯", { size: "xxs", color: GRAY, margin: "md" }),
+    text("預設：開打前 12 小時內不可取消正取\n要修改內容請重新傳送指令，或到網站管理頁編輯", { size: "xxs", color: GRAY, margin: "md" }),
   ];
   const act = (label, d, display = label) => ({ type: "postback", label: label.slice(0, 20), data: d, displayText: display });
   const cancel = boxBtn("取消", act("取消", `a=xd&d=${draftId}`, "取消開團"));

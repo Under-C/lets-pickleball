@@ -2,6 +2,8 @@
 const { getFirestore, FieldValue, Timestamp } = require("firebase-admin/firestore");
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+// 「開打前 N 小時內不可取消正取」（欄位名稱沿用 cancelLock24h，避免既有揪團的設定失效）
+const CANCEL_LOCK_HOURS = 12;
 
 class AppError extends Error {
   constructor(code, message) {
@@ -159,8 +161,8 @@ function cancelBlocker(ev, uid) {
   if (idx < 0) return "你沒有報名這場喔";
   const startMs = ev.startAt.toMillis();
   if (startMs <= Date.now()) return "這場已經開始，無法取消";
-  if (idx < ev.capacity && ev.cancelLock24h && startMs - Date.now() < DAY_MS) {
-    return "開打前 24 小時內無法取消正取，請聯繫管理員";
+  if (idx < ev.capacity && ev.cancelLock24h && startMs - Date.now() < CANCEL_LOCK_HOURS * 3600e3) {
+    return `開打前 ${CANCEL_LOCK_HOURS} 小時內無法取消正取，請聯繫管理員`;
   }
   return null;
 }
@@ -198,7 +200,7 @@ async function joinEvent({ eventId, uid, name }) {
 }
 
 /**
- * 取消報名。force = true 時（管理員移除）不檢查 24 小時限制與開始時間。
+ * 取消報名。force = true 時（管理員移除）不檢查取消時限與開始時間。
  * 正取取消後，候補第一位會自動遞補。
  */
 async function cancelEvent({ eventId, uid, force = false }) {
