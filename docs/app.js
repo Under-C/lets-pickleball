@@ -616,12 +616,12 @@ const SHELL = {
         <p class="muted">手動加入的名字（沒有 LINE 帳號）可以參加比賽、出現在當天排名，但不會有個人戰績。</p>
       </div>
       <div class="panel">
-        <b class="row">${ic("note")}發佈結果到群組</b>
-        <p>主揪按「結束比賽」後，在 LINE 群組輸入「<b>發佈結果</b>」，Bot 會貼出當天的「球敘總結」（排名）和「完成賽程」（每場比分）卡片。</p>
-        <p>・預設發佈最近一個有比賽的開打日，同一天有好幾場比賽會一起發佈</p>
+        <b class="row">${ic("note")}發布結果到群組</b>
+        <p>主揪按「結束比賽」後，在 LINE 群組輸入「<b>發布結果</b>」，Bot 會貼出當天的「球敘總結」（排名）和「完成賽程」（每場比分）卡片。</p>
+        <p>・預設發布最近一個有比賽的開打日，同一天有好幾場比賽會一起發布</p>
         <p>・以揪團的開打日期為準，打到過午夜也算開打那天</p>
-        <p>・同一天還有比賽沒結束時，只發佈已結束的；等它結束後可以再發佈一次</p>
-        <p>・要補發某一天：輸入「<b>發佈結果 11/18</b>」</p>
+        <p>・同一天還有比賽沒結束時，只發布已結束的；等它結束後可以再發布一次</p>
+        <p>・要補發某一天：輸入「<b>發布結果 11/18</b>」</p>
       </div>
       ${S.loggedIn ? "" : `<button class="primary" style="width:100%" data-act="login">用 LINE 登入</button>`}
     </div>`;
@@ -1261,7 +1261,7 @@ function updateMatch() {
   if (focusId) document.getElementById(focusId)?.focus();
 }
 
-// 排名：只算已完成的場次；勝率 → 分差 → 總得分（與 LINE「發佈結果」相同）
+// 排名：只算已完成的場次；勝率 → 分差 → 總得分（與 LINE「發布結果」相同）
 function standings(m) {
   const rows = new Map((m.players || []).map((p) => [p.uid, { uid: p.uid, name: p.name, manual: !!p.manual, out: !!p.out, played: 0, w: 0, l: 0, pf: 0, pa: 0 }]));
   for (const g of m.games || []) {

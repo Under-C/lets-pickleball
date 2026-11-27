@@ -372,7 +372,7 @@ function scoreConfirmMessage({ ev, game, names, sa, sb, groupName, uid }) {
 }
 
 
-// ---------- 比賽模式：發佈結果 ----------
+// ---------- 比賽模式：發布結果 ----------
 const MEDAL = { 1: "🥇", 2: "🥈", 3: "🥉" };
 const FORMAT_NAME = { singles: "單打", doubles: "雙打" };
 

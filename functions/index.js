@@ -28,7 +28,7 @@ const SITE_URL = defineString("SITE_URL"); // 網站網址，字卡圖示從這�
 const LIST_KEYWORDS = ["揪團", "報名", "場次", "打球"];
 const HELP_KEYWORDS = ["教學", "說明", "help"];
 const SCORE_KEYWORDS = ["比分", "計分", "記分", "輸入比分"];
-const PUBLISH_RE = /^發[佈布]結果\s*(?:(\d{1,2})\s*[\/／.月-]\s*(\d{1,2})\s*日?)?$/; // 發佈結果、發佈結果 11/18
+const PUBLISH_RE = /^發[佈布]結果\s*(?:(\d{1,2})\s*[\/／.月-]\s*(\d{1,2})\s*日?)?$/; // 發布結果、發布結果 11/18（也接受「發佈」）
 const SCORE_RE = /^(\d{1,2})\s*[-:：比 ]\s*(\d{1,2})$/; // 11-7、11:7、11比7
 
 const db = () => getFirestore();
@@ -514,7 +514,7 @@ async function handleLineEvent(ev) {
     }
     const pm = msg.match(PUBLISH_RE);
     if (pm) {
-      if (!gid) await sayText("請在群組裡輸入「發佈結果」，會發佈那個群組的比賽結果");
+      if (!gid) await sayText("請在群組裡輸入「發布結果」，會發布那個群組的比賽結果");
       else await handlePublish(ev, gid, group, pm[1] ? { m: Number(pm[1]), d: Number(pm[2]) } : null, sayText, liffId, iconUrl, token);
       return;
     }
@@ -911,15 +911,15 @@ async function handleScorePostback(ev, action, params, userId, gid, sayText, tok
   }
 }
 
-// ---------- 比賽模式：發佈結果 ----------
-// 依揪團開打日（台灣時間）分組；跨午夜的場次仍算開打當天。只發佈已結束的比賽。
+// ---------- 比賽模式：發布結果 ----------
+// 依揪團開打日（台灣時間）分組；跨午夜的場次仍算開打當天。只發布已結束的比賽。
 // date = null → 最近一個有已結束比賽的開打日（往前找 180 天）；date = {m, d} → 指定日期
 async function handlePublish(ev, gid, group, date, sayText, liffId, iconUrl, token) {
   const now = Date.now();
   let from;
   let to;
   if (date) {
-    if (date.m < 1 || date.m > 12 || date.d < 1 || date.d > 31) { await sayText("日期格式不正確，例如：發佈結果 11/18"); return; }
+    if (date.m < 1 || date.m > 12 || date.d < 1 || date.d > 31) { await sayText("日期格式不正確，例如：發布結果 11/18"); return; }
     const today = taipeiYMD(now);
     let y = today.y;
     if (taipeiMidnight(y, date.m, date.d) > now) y -= 1; // 還沒到的日期 → 去年
@@ -935,7 +935,7 @@ async function handlePublish(ev, gid, group, date, sayText, liffId, iconUrl, tok
     .filter((e) => e.match && e.match.status === "ended")
     .sort((a, b) => a.startAt.toMillis() - b.startAt.toMillis());
   if (!ended.length) {
-    await sayText(date ? `${date.m}/${date.d} 沒有已結束的比賽` : "最近沒有已結束的比賽。\n比賽要由主揪按「結束比賽」後才能發佈結果。");
+    await sayText(date ? `${date.m}/${date.d} 沒有已結束的比賽` : "最近沒有已結束的比賽。\n比賽要由主揪按「結束比賽」後才能發布結果。");
     return;
   }
   const key = dayKey(ended[ended.length - 1].startAt.toMillis());
@@ -949,7 +949,7 @@ async function handlePublish(ev, gid, group, date, sayText, liffId, iconUrl, tok
     const top = it.rows.filter((r) => r.rank === 1).map((r) => r.name).join("、");
     if (top) t += `\n🏆 ${it.ev.title || "匹克球揪團"}：${top}`;
   }
-  if (running) t += `\n\n※ 當天還有 ${running} 場比賽進行中，結束後可以再發佈一次`;
+  if (running) t += `\n\n※ 當天還有 ${running} 場比賽進行中，結束後可以再發布一次`;
   // LINE 一則卡片訊息上限約 50KB、一次回覆最多 5 則：把比賽分裝成最多 4 組卡片
   const size = (x) => Buffer.byteLength(JSON.stringify(x));
   const cards = [];
