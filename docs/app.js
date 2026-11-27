@@ -27,6 +27,7 @@ const S = {
   calMonth: startOfMonth(new Date()),
   calSel: dayKey(Date.now()),
   adminTab: "members",
+  manageSub: "up",       // 我管理的揪團：up 即將到來 / past 已結束
   homeTab: "list",       // 揪團頁分頁：list 近期揪團 / calendar 行事曆
   myTab: "joined",       // 我的頁分頁：joined 我的報名 / manage 我管理的揪團
   openEntries: new Set(),
@@ -497,8 +498,13 @@ const SHELL = {
       ? `<div id="myUp" class="cards"></div><h3>過去的揪團</h3><div id="myPast" class="list"></div>`
       : `${groupsWith((p) => p.create).length ? `<button class="primary" style="width:100%;margin-bottom:12px" data-act="newEvent">＋ 新增揪團</button>` : ""}
          <div id="formBox"></div>
-         <h3>即將到來</h3><div id="upList" class="list"></div>
-         <h3>已結束（近 120 天）</h3><div id="pastList" class="list"></div>`);
+         <div class="seg">
+           <button data-act="manageSub" data-sub="up" class="${S.manageSub === "up" ? "active" : ""}">即將到來 <span id="upCount"></span></button>
+           <button data-act="manageSub" data-sub="past" class="${S.manageSub === "past" ? "active" : ""}">已結束 <span id="pastCount"></span></button>
+         </div>
+         <div id="upList" class="list ${S.manageSub === "up" ? "" : "hidden"}"></div>
+         <div id="pastList" class="list ${S.manageSub === "past" ? "" : "hidden"}"></div>
+         <p id="pastHint" class="muted ${S.manageSub === "past" ? "" : "hidden"}" style="text-align:center">只顯示近 120 天內結束的揪團</p>`);
   },
   help() {
     $app.innerHTML = `
@@ -562,6 +568,7 @@ const SHELL = {
         <p>・新增揪團、編輯、複製到下週、刪除</p>
         <p>・查看名單，輸入名字新增人員或刪除人員</p>
         <p>・關閉／開放報名</p>
+        <p>列表分成「即將到來」和「已結束」兩個分頁，已結束的揪團保留近 120 天。</p>
         <p class="muted">有「開啟揪團」權限的人可以管理自己開的團；有「揪團管理」權限的人可以管理群組內所有揪團。</p>
       </div>
       ${S.loggedIn ? "" : `<button class="primary" style="width:100%" data-act="login">用 LINE 登入</button>`}
@@ -725,6 +732,8 @@ function updateAdminEvents() {
 
   document.getElementById("upList").innerHTML = up.length ? up.map(item).join("") : `<div class="empty">沒有即將到來的揪團</div>`;
   document.getElementById("pastList").innerHTML = past.length ? past.map(item).join("") : `<div class="empty">沒有紀錄</div>`;
+  document.getElementById("upCount").textContent = up.length ? `(${up.length})` : "";
+  document.getElementById("pastCount").textContent = past.length ? `(${past.length})` : "";
 
   for (const [k, v] of Object.entries(typed)) { const i = document.getElementById(k); if (i) i.value = v; }
   if (focusId?.startsWith("add-")) document.getElementById(focusId)?.focus();
@@ -979,6 +988,14 @@ $app.addEventListener("click", async (e) => {
     }
     case "homeTab": S.homeTab = el.dataset.tab; setTabParam(S.homeTab === "calendar" ? "calendar" : ""); render(); break;
     case "myTab": S.myTab = el.dataset.tab; render(); break;
+    case "manageSub": {
+      S.manageSub = el.dataset.sub;
+      document.querySelectorAll(".seg button").forEach((b) => b.classList.toggle("active", b.dataset.sub === S.manageSub));
+      document.getElementById("upList").classList.toggle("hidden", S.manageSub !== "up");
+      document.getElementById("pastList").classList.toggle("hidden", S.manageSub !== "past");
+      document.getElementById("pastHint").classList.toggle("hidden", S.manageSub !== "past");
+      break;
+    }
     case "calPrev": S.calMonth = new Date(S.calMonth.getFullYear(), S.calMonth.getMonth() - 1, 1); updateCalendar(); break;
     case "calNext": S.calMonth = new Date(S.calMonth.getFullYear(), S.calMonth.getMonth() + 1, 1); updateCalendar(); break;
     case "calDay": S.calSel = el.dataset.day; updateCalendar(); break;

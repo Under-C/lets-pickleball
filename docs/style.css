@@ -149,6 +149,9 @@ input:focus, select:focus { outline: none; border-color: var(--orange-fill); }
 .form .check input { width: auto; }
 .tabs { display: flex; gap: 8px; margin-bottom: 12px; }
 .tabs button.active { background: var(--yellow); color: var(--navy); box-shadow: 0 2px 0 #d9b21f; }
+.seg { display: flex; background: var(--btn); border-radius: 12px; padding: 4px; gap: 4px; margin: 4px 0 12px; }
+.seg button { flex: 1; background: transparent; box-shadow: none; padding: 8px 0; border-radius: 9px; font-size: 14px; color: #6b7684; }
+.seg button.active { background: #fff; color: var(--navy); box-shadow: 0 1px 3px rgba(41,58,76,.15); }
 .list { display: grid; gap: 10px; }
 .item { background: #fff; border-radius: 16px; padding: 12px 14px; display: grid; gap: 6px; box-shadow: var(--shadow); border: 1px solid var(--line); }
 .item .top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
