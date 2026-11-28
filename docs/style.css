@@ -281,3 +281,9 @@ button.match-btn.live { background: #FFF3E3; border-color: #FFAE5C; }
 /* 手機寬度：Header 只放頭像（點頭像看名字與身分），讓群組選單有空間 */
 @media (max-width: 480px) { .me-name-top { display: none; } }
 .role-legend .avatar.role-member { box-shadow: 0 0 0 1px #C9CED6; }
+/* 單場換人 */
+.lineup .lu-teams { display: grid; grid-template-columns: 1fr auto 1fr; gap: 8px; align-items: center; }
+.lineup .lu-side { display: grid; gap: 6px; }
+.lineup .lu-side b { font-size: 13px; color: var(--muted); }
+.lineup select { font-size: 14px; padding: 8px 6px; }
+.lineup .vs { color: var(--orange); font-weight: 800; font-size: 13px; }

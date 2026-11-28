@@ -294,6 +294,34 @@ function reduce(match, op, data, ctx) {
       match.updatedAt = now;
       return assignCourts(match, now);
     }
+    case "lineup": {
+      // 單場換人：從勾選參賽（沒有被換下）的人裡指定上場的人；不重排其他場次
+      needManage(); needMatch();
+      const g = findGame(match, data.gameId);
+      const size = TEAM[match.format];
+      const active = new Set(match.players.filter((p) => !p.out).map((p) => p.uid));
+      const clean = (t) => (Array.isArray(t) ? t.map(String) : []);
+      const a = clean(data.a);
+      const b = clean(data.b);
+      if (a.length !== size || b.length !== size) throw new AppError("invalid", `${FORMAT_LABEL[match.format]}每隊需要 ${size} 人`);
+      const all = [...a, ...b];
+      if (new Set(all).size !== all.length) throw new AppError("invalid", "同一個人不能在同一場出現兩次");
+      const keepOld = new Set([...g.a, ...g.b]); // 已經在這場的人（即使後來被換下）可以保留
+      for (const u of all) if (!active.has(u) && !keepOld.has(u)) throw new AppError("invalid", "只能指定有勾選參賽的人");
+      if (g.status === "playing") {
+        const busy = new Set(match.games.filter((x) => x.status === "playing" && x.id !== g.id).flatMap((x) => [...x.a, ...x.b]));
+        const clash = all.filter((u) => busy.has(u));
+        if (clash.length) {
+          const names = nameMap(match);
+          throw new AppError("invalid", `${clash.map((u) => names.get(u)).join("、")} 正在其他場地比賽中`);
+        }
+      }
+      g.a = a;
+      g.b = b;
+      g.lineupBy = uid;
+      match.updatedAt = now;
+      return assignCourts(match, now);
+    }
     case "void": {
       needManage(); needMatch();
       const g = findGame(match, data.gameId);

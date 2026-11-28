@@ -32,7 +32,9 @@ const S = {
   matchId: new URLSearchParams(location.search).get("e") || "", // 比賽頁：揪團 ID
   mFormOpen: false,      // 比賽頁：是否顯示設定表單
   mForm: null,           // 比賽頁：設定表單內容
-  scoreOpen: "",         // 比賽頁：正在輸入比分的場次       // 我管理的揪團：up 即將到來 / past 已結束
+  scoreOpen: "",         // 比賽頁：正在輸入比分的場次
+  lineupOpen: "",        // 比賽頁：正在換人的場次
+  lineupDraft: null,     // 比賽頁：換人編輯中的 { a: [], b: [] }       // 我管理的揪團：up 即將到來 / past 已結束
   homeTab: "list",       // 揪團頁分頁：list 近期揪團 / calendar 行事曆
   myTab: "joined",       // 我的頁分頁：joined 我的報名 / stats 我的戰績 / manage 我管理的揪團
   openEntries: new Set(),
@@ -629,7 +631,7 @@ const SHELL = {
         <p>・揪團卡片上會出現「比賽進行中」按鈕，大家都可以看賽程、自己的下一場</p>
         <p><b>在 LINE 查看</b>（群組或私訊都可以）</p>
         <p>・輸入「<b>參賽名單</b>」：賽制、參加的人，以及每個人已打／排定幾場</p>
-        <p>・輸入「<b>賽程</b>」或「<b>對戰表</b>」：各場地正在打誰、接下來的順序、最近完成的比分</p>
+        <p>・輸入「<b>賽程</b>」或「<b>對戰表</b>」：各場地正在打誰，以及接下來的 5 場</p>
         <p class="muted">會顯示比賽中和準備中的比賽；在群組只看這個群組，私訊會看你所有群組。</p>
         <p><b>輸入比分</b>（該場參賽者或主揪）</p>
         <p>・網站：比賽頁按「輸入比分」→ 填雙方分數 →「確認比分無誤」</p>
@@ -637,7 +639,8 @@ const SHELL = {
         <p class="muted">在群組裡只會列出這個群組的場次；確認按鈕只有輸入的人本人按才有效。</p>
         <p class="muted">比分確認後就定案，不需要對手確認。有爭議請主揪修改比分，或把那一場「作廢」（作廢的場次不計入戰績，也不會自動重打）。</p>
         <p><b>主揪可以隨時</b></p>
-        <p>・換人／修改設定：只重排還沒開打的場次，已打完的不變</p>
+        <p>・換人／修改設定：增減參賽的人，只重排還沒開打的場次，已打完的不變</p>
+        <p>・單場「換人」：在某一場按「換人」，從勾選參賽的人裡指定誰上場（例如有人臨時休息），只改那一場，其他場次不變；記錯人時已完成的場次也能修正</p>
         <p>・結束比賽：還沒打的場次不列入計算（之後也能按「繼續比賽」）</p>
         <p>・刪除比賽：所有場次和比分一起刪除（戰績也會一起扣除），揪團本身不會刪除</p>
       </div>
@@ -649,7 +652,7 @@ const SHELL = {
       </div>
       <div class="panel">
         <b class="row">${ic("note")}發布結果到群組</b>
-        <p>主揪按「結束比賽」後，在 LINE 群組輸入「<b>發布結果</b>」，Bot 會貼出當天的「球敘總結」（排名）和「完成賽程」（每場比分）卡片。</p>
+        <p>主揪按「結束比賽」後，在 LINE 群組輸入「<b>發布結果</b>」，Bot 會貼出當天的「球敘總結」（排名）和「完成賽程」（每場比分，一張 8 場，往左滑看下一張）卡片。</p>
         <p>・預設發布最近一個有比賽的開打日，同一天有好幾場比賽會一起發布</p>
         <p>・以揪團的開打日期為準，打到過午夜也算開打那天</p>
         <p>・同一天還有比賽沒結束時，只發布已結束的；等它結束後可以再發布一次</p>
@@ -1200,14 +1203,43 @@ function gameRow(m, g, { manage, names }) {
     : g.status === "void" ? `<span class="badge closed">已作廢</span>`
     : g.status === "playing" ? `<span class="badge open">場地 ${g.court}</span>`
     : m.status === "ended" ? `<span class="muted">未進行</span>` : "";
-  const acts = manage && (g.status === "done" || g.status === "void")
-    ? `<div class="acts"><button class="small" data-act="mScoreOpen" data-g="${g.id}">${g.status === "void" ? "恢復並填比分" : "修改比分"}</button>${g.status === "done" ? `<button class="small" data-act="mVoid" data-g="${g.id}">作廢</button>` : ""}</div>` : "";
+  const acts = !manage || m.status === "ended" && g.status === "pending" ? ""
+    : g.status === "done" || g.status === "void"
+      ? `<div class="acts"><button class="small" data-act="mScoreOpen" data-g="${g.id}">${g.status === "void" ? "恢復並填比分" : "修改比分"}</button>${g.status === "done" ? `<button class="small" data-act="mVoid" data-g="${g.id}">作廢</button>` : ""}<button class="small" data-act="mLineupOpen" data-g="${g.id}">換人</button></div>`
+      : g.status === "pending" ? `<div class="acts"><button class="small" data-act="mLineupOpen" data-g="${g.id}">換人</button></div>` : "";
   return `
   <div class="game ${inGame(g) ? "my-game" : ""} ${g.status === "void" ? "void" : ""}">
     <div class="gno">#${g.no}</div>
     <div class="gteams"><div class="${winA ? "win" : ""}">${teamHtml(m, g.a, names)}</div><div class="${winB ? "win" : ""}">${teamHtml(m, g.b, names)}</div></div>
     <div class="gright">${right}</div>
-    ${S.scoreOpen === g.id ? scoreBox(m, g, names) : acts}
+    ${S.lineupOpen === g.id ? lineupBox(m, g, names) : S.scoreOpen === g.id ? scoreBox(m, g, names) : acts}
+  </div>`;
+}
+
+// 單場換人：從勾選參賽的人裡指定上場的人（不會重排其他場次）
+function lineupBox(m, g, names) {
+  const d = S.lineupDraft || (S.lineupDraft = { a: g.a.slice(), b: g.b.slice() });
+  const active = m.players.filter((p) => !p.out || [...g.a, ...g.b].includes(p.uid));
+  const busy = new Set(m.games.filter((x) => x.status === "playing" && x.id !== g.id).flatMap((x) => [...x.a, ...x.b]));
+  const cnt = new Map();
+  for (const x of m.games) if (x.status !== "void") for (const u of [...x.a, ...x.b]) cnt.set(u, (cnt.get(u) || 0) + 1);
+  const chosen = [...d.a, ...d.b];
+  const sel = (side, i) => {
+    const cur = d[side][i];
+    return `<select data-lu="${side}${i}">${active.map((p) => {
+      const taken = p.uid !== cur && chosen.includes(p.uid);
+      const flag = busy.has(p.uid) && g.status === "playing" ? "（比賽中）" : "";
+      return `<option value="${esc(p.uid)}" ${p.uid === cur ? "selected" : ""} ${taken ? "disabled" : ""}>${esc(p.name)}｜${cnt.get(p.uid) || 0}場${flag}</option>`;
+    }).join("")}</select>`;
+  };
+  const size = TEAM_SIZE[m.format];
+  const side = (k, label) => `<div class="lu-side"><b>${label}</b>${Array.from({ length: size }, (_, i) => sel(k, i)).join("")}</div>`;
+  return `
+  <div class="scorebox lineup">
+    <b>第 ${g.no} 場換人</b>
+    <div class="lu-teams">${side("a", "A 隊")}<div class="vs">VS</div>${side("b", "B 隊")}</div>
+    <p class="muted" style="margin:0">名字後面是目前排定的場數。只會改這一場，其他場次不變。</p>
+    <div style="display:flex;gap:8px"><button class="small" data-act="mLineupClose" style="flex:1">取消</button><button class="small primary" data-act="mLineupSave" data-g="${g.id}" style="flex:2">確定換人</button></div>
   </div>`;
 }
 
@@ -1226,8 +1258,8 @@ function courtCard(m, g, { manage, names }) {
   <div class="court ${inGame(g) ? "my-game" : ""}">
     <div class="court-head"><span>${ic("court", 16)}場地 ${g.court}</span><span class="muted">第 ${g.no} 場</span></div>
     <div class="court-teams"><div>${teamHtml(m, g.a, names)}</div><div class="vs">VS</div><div>${teamHtml(m, g.b, names)}</div></div>
-    ${S.scoreOpen === g.id ? scoreBox(m, g, names)
-      : `<div class="acts">${can ? `<button class="small primary" data-act="mScoreOpen" data-g="${g.id}" style="flex:1">輸入比分</button>` : ""}${manage ? `<button class="small" data-act="mVoid" data-g="${g.id}">作廢</button>` : ""}</div>`}
+    ${S.lineupOpen === g.id ? lineupBox(m, g, names) : S.scoreOpen === g.id ? scoreBox(m, g, names)
+      : `<div class="acts">${can ? `<button class="small primary" data-act="mScoreOpen" data-g="${g.id}" style="flex:1">輸入比分</button>` : ""}${manage ? `<button class="small" data-act="mLineupOpen" data-g="${g.id}">換人</button><button class="small" data-act="mVoid" data-g="${g.id}">作廢</button>` : ""}</div>`}
   </div>`;
 }
 
@@ -1421,6 +1453,26 @@ $app.addEventListener("click", async (e) => {
       break;
     case "mScoreOpen": S.scoreOpen = el.dataset.g; updateMatch(); document.getElementById(`sa-${el.dataset.g}`)?.focus(); break;
     case "mScoreClose": S.scoreOpen = ""; updateMatch(); break;
+    case "mLineupOpen": {
+      const g = matchEvent()?.match?.games.find((x) => x.id === el.dataset.g);
+      if (!g) return;
+      S.lineupOpen = g.id;
+      S.scoreOpen = "";
+      S.lineupDraft = { a: g.a.slice(), b: g.b.slice() };
+      updateMatch();
+      break;
+    }
+    case "mLineupClose": S.lineupOpen = ""; S.lineupDraft = null; updateMatch(); break;
+    case "mLineupSave": {
+      const d = S.lineupDraft || (S.lineupDraft = { a: g.a.slice(), b: g.b.slice() });
+      await busy(async () => {
+        await matchCall("lineup", { gameId: el.dataset.g, a: d.a, b: d.b });
+        S.lineupOpen = "";
+        S.lineupDraft = null;
+        toast("已換人");
+      });
+      break;
+    }
     case "mScoreSend": {
       const gid = el.dataset.g;
       const m = matchEvent()?.match;
@@ -1560,6 +1612,14 @@ $app.addEventListener("click", async (e) => {
 
 $app.addEventListener("change", async (e) => {
   const el = e.target;
+  // 單場換人
+  if (el.dataset.lu && S.lineupDraft) {
+    const side = el.dataset.lu[0];
+    const i = Number(el.dataset.lu.slice(1));
+    S.lineupDraft[side][i] = el.value;
+    updateMatch();
+    return;
+  }
   // 比賽設定表單
   if (el.dataset.mf && S.mForm) {
     if (el.dataset.mf === "player") el.checked ? S.mForm.checked.add(el.value) : S.mForm.checked.delete(el.value);

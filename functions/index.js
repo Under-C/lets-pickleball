@@ -277,9 +277,9 @@ exports.adminRemoveEntry = onCall(async (req) => {
 });
 
 // ---------- 比賽模式 ----------
-// op：setup 設定並排賽程、shuffle 重新排、start 開始、update 換人/改設定、score 輸入比分、
+// op：setup 設定並排賽程、shuffle 重新排、start 開始、update 換人/改設定、lineup 單場換人、score 輸入比分、
 //     void 作廢、end 結束、resume 繼續、delete 刪除比賽
-const MATCH_OPS = ["setup", "shuffle", "start", "update", "score", "void", "end", "resume", "delete"];
+const MATCH_OPS = ["setup", "shuffle", "start", "update", "lineup", "score", "void", "end", "resume", "delete"];
 exports.matchAction = onCall(async (req) => {
   const uid = requireAuth(req);
   const d = req.data || {};
@@ -963,7 +963,8 @@ async function handlePublish(ev, gid, group, date, sayText, liffId, iconUrl, tok
   let shown = 0;
   for (const it of items) {
     const tryBatch = [...batch, it];
-    if (batch.length && (size(resultsMessage(tryBatch, liffId, iconUrl, "")) > 45000 || tryBatch.length > 6)) {
+    const trial = resultsMessage(tryBatch, liffId, iconUrl, "");
+    if (batch.length && (size(trial) > 45000 || trial.contents.contents.length > 12 || trial.overflow)) {
       cards.push(batch);
       batch = [it];
     } else {

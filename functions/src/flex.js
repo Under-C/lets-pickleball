@@ -396,73 +396,90 @@ function resultFooter(liffId, eventId) {
   };
 }
 
-// 球敘總結：排名表
+// 球敘總結：排名表（大字）
 function summaryBubble(ev, m, rows, liffId, iconUrl) {
   const done = m.games.filter((g) => g.status === "done").length;
-  const cell = (t, flex, opts = {}) => text(t, { size: "sm", flex, wrap: false, ...opts });
+  const cell = (t, flex, opts = {}) => text(t, { size: "md", flex, wrap: false, ...opts });
   const head = {
     type: "box", layout: "horizontal", spacing: "sm",
     contents: [cell("名次", 2, { color: GRAY, size: "xs" }), cell("球員", 6, { color: GRAY, size: "xs" }), cell("勝-負", 3, { color: GRAY, size: "xs", align: "center" }), cell("分差", 3, { color: GRAY, size: "xs", align: "end" })],
   };
-  const shown = rows.slice(0, 24);
-  const body = shown.map((r) => ({
-    type: "box", layout: "horizontal", spacing: "sm", paddingTop: "4px", paddingBottom: "4px",
-    contents: [
-      cell(MEDAL[r.rank] || String(r.rank), 2, { weight: "bold", color: r.rank <= 3 ? ORANGE : NAVY }),
-      cell(r.name, 6, { weight: r.rank <= 3 ? "bold" : "regular" }),
-      cell(`${r.w}-${r.l}`, 3, { align: "center" }),
-      cell(r.diff > 0 ? `+${r.diff}` : String(r.diff), 3, { align: "end", color: r.diff > 0 ? ORANGE : r.diff < 0 ? GRAY : NAVY }),
-    ],
-  }));
-  if (rows.length > shown.length) body.push(text(`…還有 ${rows.length - shown.length} 人，請看完整結果`, { size: "xs", color: GRAY }));
+  const shown = rows.slice(0, 20);
+  const body = [];
+  shown.forEach((r, i) => {
+    if (i) body.push({ type: "separator", color: LINE_GRAY });
+    body.push({
+      type: "box", layout: "horizontal", spacing: "sm", paddingTop: "8px", paddingBottom: "8px", alignItems: "center",
+      contents: [
+        cell(MEDAL[r.rank] || String(r.rank), 2, { weight: "bold", size: r.rank <= 3 ? "lg" : "md", color: r.rank <= 3 ? ORANGE : NAVY }),
+        cell(r.name, 6, { weight: "bold", wrap: true }),
+        cell(`${r.w}-${r.l}`, 3, { align: "center" }),
+        cell(r.diff > 0 ? `+${r.diff}` : String(r.diff), 3, { align: "end", weight: "bold", color: r.diff > 0 ? ORANGE : r.diff < 0 ? GRAY : NAVY }),
+      ],
+    });
+  });
+  if (rows.length > shown.length) body.push(text(`…還有 ${rows.length - shown.length} 人，請看完整結果`, { size: "xs", color: GRAY, margin: "md" }));
   return {
     type: "bubble",
     size: "mega",
     header: resultHeader("球敘總結", `${ev.title || "匹克球揪團"}｜${FORMAT_NAME[m.format]}｜${rows.length} 人｜${done} 場`, iconUrl),
-    body: { type: "box", layout: "vertical", spacing: "xs", contents: [head, { type: "separator", color: LINE_GRAY, margin: "sm" }, ...(body.length ? body : [text("沒有完成的場次", { size: "sm", color: GRAY })]),
-      text("排名：勝率 → 分差 → 總得分", { size: "xxs", color: GRAY, margin: "lg" })] },
+    body: { type: "box", layout: "vertical", spacing: "none", contents: [head, { type: "separator", color: NAVY, margin: "sm" }, ...(body.length ? body : [text("沒有完成的場次", { size: "md", color: GRAY })]),
+      text("排名：勝率 → 分差 → 總得分", { size: "xs", color: GRAY, margin: "lg" })] },
     footer: resultFooter(liffId, ev.id),
   };
 }
 
-// 完成賽程：每場比分
-function scheduleBubble(ev, m, liffId, iconUrl) {
+// 完成賽程：每張 8 場；每場兩行（隊伍＋比分），勝方粗體橘色比分
+const GAMES_PER_CARD = 8;
+function scheduleBubbles(ev, m, liffId, iconUrl) {
   const names = new Map((m.players || []).map((p) => [p.uid, p.name]));
-  const team = (t) => t.map((u) => names.get(u) || "?").join("/");
+  const team = (t) => t.map((u) => names.get(u) || "?").join(" / ");
   const games = m.games.filter((g) => g.status === "done" || g.status === "void").sort((a, b) => a.no - b.no);
-  const shown = games.slice(0, 30);
-  const rows = shown.map((g) => {
-    const v = g.status === "void";
-    const wa = !v && g.sa > g.sb;
-    const wb = !v && g.sb > g.sa;
-    return {
-      type: "box", layout: "horizontal", spacing: "sm", paddingTop: "3px", paddingBottom: "3px", alignItems: "center",
-      contents: [
-        text(`#${g.no}`, { size: "xxs", color: GRAY, flex: 2 }),
-        text(team(g.a), { size: "xs", flex: 7, align: "end", weight: wa ? "bold" : "regular", color: v ? GRAY : NAVY }),
-        text(v ? "作廢" : `${g.sa}:${g.sb}`, { size: "xs", flex: 4, align: "center", weight: "bold", color: v ? GRAY : ORANGE }),
-        text(team(g.b), { size: "xs", flex: 7, weight: wb ? "bold" : "regular", color: v ? GRAY : NAVY }),
-      ],
-    };
+  const pages = Math.max(1, Math.ceil(games.length / GAMES_PER_CARD));
+  const teamLine = (t, score, win, v) => ({
+    type: "box", layout: "horizontal", spacing: "md", alignItems: "center",
+    contents: [
+      text(team(t), { size: "md", flex: 6, wrap: true, weight: win ? "bold" : "regular", color: v ? GRAY : NAVY }),
+      text(v ? "" : String(score), { size: "lg", flex: 1, align: "end", weight: "bold", color: v ? GRAY : win ? ORANGE : GRAY }),
+    ],
   });
-  if (games.length > shown.length) rows.push(text(`…還有 ${games.length - shown.length} 場，請看完整結果`, { size: "xs", color: GRAY }));
-  return {
-    type: "bubble",
-    size: "mega",
-    header: resultHeader("完成賽程", `${ev.title || "匹克球揪團"}｜共 ${games.length} 場`, iconUrl),
-    body: { type: "box", layout: "vertical", spacing: "xs", contents: rows.length ? rows : [text("沒有完成的場次", { size: "sm", color: GRAY })] },
-    footer: resultFooter(liffId, ev.id),
-  };
+  const out = [];
+  for (let p = 0; p < pages; p++) {
+    const chunk = games.slice(p * GAMES_PER_CARD, (p + 1) * GAMES_PER_CARD);
+    const rows = [];
+    chunk.forEach((g, i) => {
+      const v = g.status === "void";
+      if (i) rows.push({ type: "separator", color: LINE_GRAY });
+      rows.push({
+        type: "box", layout: "vertical", spacing: "xs", paddingTop: "8px", paddingBottom: "8px",
+        contents: [
+          text(`第 ${g.no} 場${v ? "（作廢）" : ""}`, { size: "xs", color: v ? GRAY : ORANGE, weight: "bold" }),
+          teamLine(g.a, g.sa, !v && g.sa > g.sb, v),
+          teamLine(g.b, g.sb, !v && g.sb > g.sa, v),
+        ],
+      });
+    });
+    out.push({
+      type: "bubble",
+      size: "mega",
+      header: resultHeader("完成賽程", `${ev.title || "匹克球揪團"}｜共 ${games.length} 場${pages > 1 ? `｜${p + 1}/${pages}` : ""}`, iconUrl),
+      body: { type: "box", layout: "vertical", spacing: "none", contents: rows.length ? rows : [text("沒有完成的場次", { size: "md", color: GRAY })] },
+      footer: resultFooter(liffId, ev.id),
+    });
+  }
+  return out;
 }
 
-// 同一天的多場比賽：依序放 [總結, 賽程, 總結, 賽程…]（最多 12 張）
+// 同一天的多場比賽：依序放 [總結, 賽程1, 賽程2…, 總結, 賽程…]（一則最多 12 張）
 function resultsMessage(items, liffId, iconUrl, altText) {
   const bubbles = [];
   for (const it of items) {
     bubbles.push(summaryBubble(it.ev, it.match, it.rows, liffId, iconUrl));
-    bubbles.push(scheduleBubble(it.ev, it.match, liffId, iconUrl));
+    bubbles.push(...scheduleBubbles(it.ev, it.match, liffId, iconUrl));
   }
-  return { type: "flex", altText, contents: { type: "carousel", contents: bubbles.slice(0, 12) } };
+  const msg = { type: "flex", altText, contents: { type: "carousel", contents: bubbles.slice(0, 12) } };
+  if (bubbles.length > 12) Object.defineProperty(msg, "overflow", { value: true, enumerable: false }); // 超過 12 張（不會送出這個屬性）
+  return msg;
 }
 
 
@@ -522,51 +539,49 @@ function rosterBubble(ev, m, when, liffId, iconUrl) {
   };
 }
 
-// 賽程：比賽中的場地、接下來的順序、最近完成的比分
+// 一場比賽的大字版：左邊標籤（場地／場次），右邊兩隊上下排列
+function bigGameRow(label, labelColor, ta, tb, right) {
+  return {
+    type: "box", layout: "horizontal", spacing: "md", alignItems: "center", paddingTop: "8px", paddingBottom: "8px",
+    contents: [
+      text(label, { size: "sm", weight: "bold", color: labelColor, flex: 2, wrap: false }),
+      { type: "box", layout: "vertical", flex: 7, spacing: "xs", contents: [
+        text(ta, { size: "md", weight: "bold", wrap: true }),
+        text("vs", { size: "xxs", color: GRAY }),
+        text(tb, { size: "md", weight: "bold", wrap: true }),
+      ] },
+      ...(right ? [right] : []),
+    ],
+  };
+}
+
+// 賽程：比賽中的場地＋接下來 5 場（字放大，方便在手機上看）
+const NEXT_SHOWN = 5;
 function scheduleNowBubble(ev, m, when, liffId, iconUrl) {
   const names = new Map(m.players.map((p) => [p.uid, p.name]));
-  const team = (t) => t.map((u) => names.get(u) || "?").join("/");
-  const line = (left, mid, right, opts = {}) => ({
-    type: "box", layout: "horizontal", spacing: "sm", paddingTop: "3px", paddingBottom: "3px", alignItems: "center",
-    contents: [
-      text(left, { size: "xxs", color: opts.leftColor || GRAY, flex: 3, wrap: false, weight: opts.leftColor ? "bold" : "regular" }),
-      text(mid, { size: "xs", flex: 12, wrap: true, weight: opts.bold ? "bold" : "regular" }),
-      ...(right ? [text(right, { size: "xs", flex: 3, align: "end", weight: "bold", color: opts.rightColor || ORANGE })] : []),
-    ],
-  });
-  const section = (t) => text(t, { size: "sm", weight: "bold", margin: "lg" });
+  const team = (t) => t.map((u) => names.get(u) || "?").join(" / ");
+  const section = (t, first) => text(t, { size: "md", weight: "bold", color: ORANGE, margin: first ? "none" : "xl" });
+  const sep = () => ({ type: "separator", color: LINE_GRAY });
   const playing = m.games.filter((g) => g.status === "playing").sort((a, b) => a.court - b.court);
   const pending = m.games.filter((g) => g.status === "pending").sort((a, b) => a.no - b.no);
-  const finished = m.games.filter((g) => g.status === "done" || g.status === "void").sort((a, b) => (b.finishedAt || 0) - (a.finishedAt || 0));
   const body = [];
-  if (m.status === "setup") {
-    body.push(text("比賽還沒開始，以下是預排的對戰順序（開始後場地有空就依序上場）", { size: "xxs", color: GRAY, wrap: true }));
-  }
   if (playing.length) {
-    body.push(section("比賽中"));
-    for (const g of playing) body.push(line(`場地${g.court}`, `${team(g.a)}  vs  ${team(g.b)}`, "", { leftColor: ORANGE, bold: true }));
+    body.push(section("比賽中", true));
+    playing.forEach((g, i) => { if (i) body.push(sep()); body.push(bigGameRow(`場地${g.court}`, ORANGE, team(g.a), team(g.b))); });
   }
-  if (pending.length) {
-    const max = m.status === "setup" ? 30 : 16;
-    body.push(section(m.status === "setup" ? `對戰表（${pending.length} 場）` : m.status === "ended" ? `未進行（${pending.length}）` : `接下來（${pending.length}）`));
-    for (const g of pending.slice(0, max)) body.push(line(`#${g.no}`, `${team(g.a)}  vs  ${team(g.b)}`));
-    if (pending.length > max) body.push(text(`…還有 ${pending.length - max} 場，請看網站`, { size: "xxs", color: GRAY }));
+  const next = pending.slice(0, NEXT_SHOWN);
+  if (next.length) {
+    body.push(section(m.status === "setup" ? "預排的前 5 場" : m.status === "ended" ? "未進行" : "接下來", !body.length));
+    next.forEach((g, i) => { if (i) body.push(sep()); body.push(bigGameRow(`第${g.no}場`, NAVY, team(g.a), team(g.b))); });
+    if (pending.length > next.length) body.push(text(`之後還有 ${pending.length - next.length} 場`, { size: "xs", color: GRAY, margin: "md" }));
   }
-  if (finished.length) {
-    const max = 6;
-    body.push(section(`最近完成（共 ${finished.length} 場）`));
-    for (const g of finished.slice(0, max)) {
-      body.push(g.status === "void"
-        ? line(`#${g.no}`, `${team(g.a)}  vs  ${team(g.b)}`, "作廢", { rightColor: GRAY })
-        : line(`#${g.no}`, `${team(g.a)}  vs  ${team(g.b)}`, `${g.sa}:${g.sb}`));
-    }
-  }
-  if (!body.length) body.push(text("沒有場次", { size: "sm", color: GRAY }));
+  if (!body.length) body.push(text(m.status === "running" ? "全部場次都打完了！" : "沒有待打的場次", { size: "md", weight: "bold" }));
+  if (m.status === "setup") body.push(text("比賽還沒開始，開始後場地有空就依序上場", { size: "xs", color: GRAY, wrap: true, margin: "md" }));
   const doneN = m.games.filter((g) => g.status === "done").length;
   return {
     type: "bubble", size: "mega",
     header: resultHeader("賽程", `${matchSub(ev, m, when)}｜完成 ${doneN}/${m.games.filter((g) => g.status !== "void").length}`, iconUrl),
-    body: { type: "box", layout: "vertical", spacing: "xs", contents: body },
+    body: { type: "box", layout: "vertical", spacing: "none", contents: body },
     footer: matchFooter(liffId, ev.id, "參賽名單"),
   };
 }
