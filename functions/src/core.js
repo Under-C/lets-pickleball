@@ -30,7 +30,33 @@ function positionOf(index, capacity) {
  * 建立或更新使用者資料。
  * 如果系統裡還沒有任何總管理員，第一位登入的人會自動成為總管理員（role = "admin"）。
  */
+// ---------- 截圖浮水印代碼 ----------
+// 每人一組 4 碼，只用不易混淆的字元（沒有 0/O、1/I/L、5/S、2/Z、8/B、6/G、Q）
+const WM_CHARS = "346789ACDEFHJKMNPRTUVWXY";
+const randomWm = () => Array.from({ length: 4 }, () => WM_CHARS[Math.floor(Math.random() * WM_CHARS.length)]).join("");
+
+async function ensureWmCode(uid, user) {
+  if (user && user.wm) return user.wm;
+  for (let i = 0; i < 20; i++) {
+    const code = randomWm();
+    const dup = await db().collection("users").where("wm", "==", code).limit(1).get();
+    if (!dup.empty) continue;
+    await db().doc(`users/${uid}`).update({ wm: code });
+    return code;
+  }
+  return null;
+}
+
 async function upsertUser({ uid, displayName, pictureUrl }) {
+  const user = await upsertUserDoc({ uid, displayName, pictureUrl });
+  if (!user.wm) {
+    const wm = await ensureWmCode(uid, user).catch((e) => { console.warn("wm code", e); return null; });
+    if (wm) user.wm = wm;
+  }
+  return user;
+}
+
+async function upsertUserDoc({ uid, displayName, pictureUrl }) {
   const ref = db().doc(`users/${uid}`);
   return db().runTransaction(async (tx) => {
     const snap = await tx.get(ref);
@@ -266,6 +292,8 @@ async function groupsOfUser(uid) {
 }
 
 module.exports = {
+  WM_CHARS,
+  ensureWmCode,
   AppError, DAY_MS, splitEntries, positionOf,
   upsertUser, getUser, isSuper,
   getGroup, isGroupAdmin, isGroupMember, permsOf, canManageEvent, PERM_FIELDS, registerGroup, ensureMember, removeMember, groupsOfUser,

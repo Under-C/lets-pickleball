@@ -287,3 +287,11 @@ button.match-btn.live { background: #FFF3E3; border-color: #FFAE5C; }
 .lineup .lu-side b { font-size: 13px; color: var(--muted); }
 .lineup select { font-size: 14px; padding: 8px 6px; }
 .lineup .vs { color: var(--orange); font-weight: 800; font-size: 13px; }
+/* 截圖浮水印：鋪滿整個畫面、在最上層、不擋點擊 */
+#wm { position: fixed; inset: 0; z-index: 9999; pointer-events: none; background-repeat: repeat; background-size: 300px 190px; }
+@media print { #wm { position: absolute; } }
+/* 截圖查詢 */
+.trace .upload { display: block; text-align: center; padding: 14px; border: 2px dashed var(--line); border-radius: 12px; font-weight: 700; cursor: pointer; }
+.trace .upload input { display: none; }
+.trace canvas { width: 100%; height: auto; border-radius: 10px; border: 1px solid var(--line); background: #808080; }
+.trace input[type=range] { width: 100%; }

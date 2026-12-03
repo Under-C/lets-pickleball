@@ -245,6 +245,7 @@ async function main() {
 
   onSnapshot(doc(db, "users", S.uid), (snap) => {
     S.me = snap.data() || null;
+    renderWatermark();
     setupData();
     renderMe();
     render();
@@ -356,6 +357,30 @@ function myRole() {
   if (isAdmin() || eventGroupsAll().length) return "perm";
   return "member";
 }
+// ---------- 截圖浮水印 ----------
+// 整頁鋪一層很淡、但字很大很粗的帳號代碼：肉眼幾乎看不到，壓縮後仍讀得到。
+// 不放名字；不擋點擊（pointer-events: none）。
+const WM_ALPHA = 0.015; // 濃度：1.5%（實測：縮到 540px、JPEG 品質 40 仍可還原）
+function renderWatermark() {
+  const code = S.me && S.me.wm;
+  let el = document.getElementById("wm");
+  if (!code) { if (el) el.remove(); return; }
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "wm";
+    el.setAttribute("aria-hidden", "true");
+    document.body.appendChild(el);
+  }
+  if (el.dataset.code === code) return;
+  el.dataset.code = code;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="300" height="190" viewBox="0 0 300 190">
+    <g fill="#293A4C" fill-opacity="${WM_ALPHA}" font-family="Arial Black, Arial, Helvetica, sans-serif" font-weight="900" font-size="58" letter-spacing="4">
+      <text x="18" y="78" transform="rotate(-16 150 95)">${code}</text>
+      <text x="168" y="172" transform="rotate(-16 150 95)">${code}</text>
+    </g></svg>`;
+  el.style.backgroundImage = `url("data:image/svg+xml;utf8,${encodeURIComponent(svg)}")`;
+}
+
 function renderMe() {
   if (!S.me) { $me.innerHTML = ""; return; }
   const role = myRole();
@@ -663,13 +688,14 @@ const SHELL = {
   },
   admin() {
     // 管理頁只負責人員與群組；揪團管理已移到「我的」頁
-    const tab = S.adminTab === "users" && isSuper() ? "users" : "members";
+    const tab = (S.adminTab === "users" || S.adminTab === "trace") && isSuper() ? S.adminTab : "members";
     $app.innerHTML = `
       <div class="tabs">
         <button data-act="tab" data-tab="members" class="${tab === "members" ? "active" : ""}">群組成員</button>
-        ${isSuper() ? `<button data-act="tab" data-tab="users" class="${tab === "users" ? "active" : ""}">總管理員</button>` : ""}
+        ${isSuper() ? `<button data-act="tab" data-tab="users" class="${tab === "users" ? "active" : ""}">總管理員</button>
+          <button data-act="tab" data-tab="trace" class="${tab === "trace" ? "active" : ""}">截圖查詢</button>` : ""}
       </div>
-      ${tab === "members"
+      ${tab === "trace" ? TRACE_SHELL : tab === "members"
         ? `<div class="panel form">
              <label>選擇群組<select id="memberGroup"></select></label>
              <label class="check" id="inactiveToggle"><input type="checkbox" id="showInactive" ${S.showInactive ? "checked" : ""}> 顯示 Bot 已離開的群組</label>
@@ -723,6 +749,7 @@ const UPDATE = {
   match() { updateMatch(); },
   admin() {
     if (!isAdmin()) return;
+    if (S.adminTab === "trace" && isSuper()) { updateTrace(); return; }
     if (S.adminTab === "users" && isSuper()) updateAdminUsers();
     else updateAdminMembers();
   },
@@ -1038,6 +1065,118 @@ function updateAdminMembers() {
   }).join("") : `<div class="empty">還沒有成員<br><span class="muted">成員在群組裡發言或按字卡後就會出現</span></div>`;
 }
 
+
+
+// ---------- 截圖查詢（總管理員） ----------
+// 截圖只在這台裝置上處理，不會上傳。原理：把大範圍的背景亮度扣掉，再放大很小的明暗差，浮水印代碼就會浮出來。
+const TRACE_SHELL = `
+  <div class="panel form trace">
+    <p class="muted" style="margin:0">上傳外流的截圖，畫面上會浮出斜排的 4 碼代碼，輸入代碼就能查到是誰的帳號。圖片只在這台裝置上處理，不會上傳。</p>
+    <label class="upload"><input type="file" id="traceFile" accept="image/*"> ${"＋"} 選擇截圖</label>
+    <div id="traceOut" class="hidden">
+      <label>對比強度<input type="range" id="traceGain" min="4" max="30" value="10"></label>
+      <canvas id="traceCanvas"></canvas>
+      <p class="muted" style="margin:0">看不清楚時調整對比強度；可以兩指放大圖片。代碼斜排、會重複出現，可以多看幾處拼起來。</p>
+    </div>
+    <label>輸入看到的代碼<input id="traceCode" maxlength="4" placeholder="例如 K7R4" autocomplete="off" style="text-transform:uppercase;letter-spacing:4px;font-weight:800"></label>
+    <div id="traceResult"></div>
+  </div>`;
+
+let traceImg = null; // 原始截圖（縮到最寬 1200px 的灰階資料）
+
+function traceDecode(gain) {
+  const cv = document.getElementById("traceCanvas");
+  if (!cv || !traceImg) return;
+  const { w, h, g } = traceImg;
+  // 用積分影像做大範圍平均（背景）
+  const r = Math.max(6, Math.round(w / 60));
+  const I = new Float64Array((w + 1) * (h + 1));
+  for (let y = 0; y < h; y++) {
+    let row = 0;
+    for (let x = 0; x < w; x++) {
+      row += g[y * w + x];
+      I[(y + 1) * (w + 1) + x + 1] = I[y * (w + 1) + x + 1] + row;
+    }
+  }
+  cv.width = w;
+  cv.height = h;
+  const ctx = cv.getContext("2d");
+  const out = ctx.createImageData(w, h);
+  for (let y = 0; y < h; y++) {
+    const y0 = Math.max(0, y - r);
+    const y1 = Math.min(h, y + r + 1);
+    for (let x = 0; x < w; x++) {
+      const x0 = Math.max(0, x - r);
+      const x1 = Math.min(w, x + r + 1);
+      const sum = I[y1 * (w + 1) + x1] - I[y0 * (w + 1) + x1] - I[y1 * (w + 1) + x0] + I[y0 * (w + 1) + x0];
+      const bg = sum / ((x1 - x0) * (y1 - y0));
+      let d = g[y * w + x] - bg;
+      d = d > 12 ? 12 : d < -12 ? -12 : d; // 文字、邊框這些強烈變化先壓住
+      const v = Math.max(0, Math.min(255, 128 + d * gain));
+      const i = (y * w + x) * 4;
+      out.data[i] = out.data[i + 1] = out.data[i + 2] = v;
+      out.data[i + 3] = 255;
+    }
+  }
+  ctx.putImageData(out, 0, 0);
+}
+
+function traceLoad(file) {
+  const url = URL.createObjectURL(file);
+  const img = new Image();
+  img.onload = () => {
+    const scale = Math.min(1, 1200 / img.width);
+    const w = Math.round(img.width * scale);
+    const h = Math.round(img.height * scale);
+    const c = document.createElement("canvas");
+    c.width = w;
+    c.height = h;
+    const ctx = c.getContext("2d");
+    ctx.drawImage(img, 0, 0, w, h);
+    const d = ctx.getImageData(0, 0, w, h).data;
+    const g = new Float32Array(w * h);
+    for (let i = 0; i < w * h; i++) g[i] = 0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2];
+    traceImg = { w, h, g };
+    URL.revokeObjectURL(url);
+    document.getElementById("traceOut").classList.remove("hidden");
+    traceDecode(Number(document.getElementById("traceGain").value));
+  };
+  img.onerror = () => toast("讀不到這張圖片");
+  img.src = url;
+}
+
+// 代碼比對：完全相同，或只差 1 個字（看錯一個字也找得到）
+function traceLookup(code) {
+  const box = document.getElementById("traceResult");
+  if (!box) return;
+  code = code.toUpperCase().replace(/[^0-9A-Z]/g, "");
+  if (code.length < 3) { box.innerHTML = ""; return; }
+  const diff = (a, b) => { let n = Math.abs(a.length - b.length); for (let i = 0; i < Math.min(a.length, b.length); i++) if (a[i] !== b[i]) n++; return n; };
+  const hits = S.users.filter((u) => u.wm).map((u) => ({ u, d: code.length === 4 ? diff(code, u.wm) : (u.wm.includes(code) ? 0 : 9) }))
+    .filter((x) => x.d <= 1).sort((a, b) => a.d - b.d);
+  if (!hits.length) { box.innerHTML = `<div class="empty">找不到符合的帳號</div>`; return; }
+  box.innerHTML = hits.slice(0, 8).map(({ u, d }) => {
+    const groups = S.groups.filter((g) => (g.members || []).includes(u.id)).map((g) => g.name).join("、");
+    const seen = u.lastSeenAt?.toMillis ? `最近使用 ${fmtDate(u.lastSeenAt.toMillis())}` : "";
+    return `<div class="item"><div class="user">
+      ${u.pictureUrl ? `<img src="${esc(u.pictureUrl)}" alt="">` : `<div class="ph"></div>`}
+      <div class="info"><b>${esc(u.displayName)}</b><span class="muted">代碼 ${esc(u.wm)}${d ? "（差 1 個字，可能是看錯）" : "（完全符合）"}｜${seen}</span>
+      ${groups ? `<span class="muted">群組：${esc(groups)}</span>` : ""}</div></div></div>`;
+  }).join("");
+}
+
+function updateTrace() {
+  const f = document.getElementById("traceFile");
+  if (f && !f.dataset.bound) {
+    f.dataset.bound = "1";
+    f.addEventListener("change", () => f.files[0] && traceLoad(f.files[0]));
+    document.getElementById("traceGain").addEventListener("input", (e) => traceDecode(Number(e.target.value)));
+    document.getElementById("traceCode").addEventListener("input", (e) => traceLookup(e.target.value));
+    if (traceImg) { document.getElementById("traceOut").classList.remove("hidden"); traceDecode(10); }
+  }
+  const c = document.getElementById("traceCode");
+  if (c && c.value) traceLookup(c.value);
+}
 
 // ---------- 我的戰績 ----------
 // 個人戰績依群組分開；手動加入的名字沒有 LINE 帳號，所以不會有個人戰績
