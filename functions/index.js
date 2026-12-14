@@ -8,7 +8,7 @@ const { defineSecret, defineString } = require("firebase-functions/params");
 
 const core = require("./src/core");
 const line = require("./src/line");
-const { eventsCarousel, eventMessage, confirmMessage, createPreviewMessage, matchPickMessage, scoreConfirmMessage, resultsMessage, matchInfoMessage } = require("./src/flex");
+const { eventsCarousel, eventMessage, confirmMessage, createPreviewMessage, matchPickMessage, scoreConfirmMessage, resultsMessage, resultBubbles, matchInfoMessage } = require("./src/flex");
 const { parseCreateCommand, FORMAT_HELP } = require("./src/command");
 const { fmtRange, fmtDate, dayKey, taipeiMidnight, taipeiYMD } = require("./src/time");
 const match = require("./src/match");
@@ -956,27 +956,39 @@ async function handlePublish(ev, gid, group, date, sayText, liffId, iconUrl, tok
     if (top) t += `\n🏆 ${it.ev.title || "匹克球揪團"}：${top}`;
   }
   if (running) t += `\n\n※ 當天還有 ${running} 場比賽進行中，結束後可以再發布一次`;
-  // LINE 一則卡片訊息上限約 50KB、一次回覆最多 5 則：把比賽分裝成最多 4 組卡片
+  // LINE 限制：一則卡片訊息最多 12 張、約 50KB；一次回覆最多 5 則（文字 1 則＋卡片最多 4 則）。
+  // 一場比賽打很久（例如跨午夜、四五十場）時，光一場的卡片就會超過 50KB，所以以「張」為單位分裝。
   const size = (x) => Buffer.byteLength(JSON.stringify(x));
-  const cards = [];
-  let batch = [];
-  let shown = 0;
-  for (const it of items) {
-    const tryBatch = [...batch, it];
-    const trial = resultsMessage(tryBatch, liffId, iconUrl, "");
-    if (batch.length && (size(trial) > 45000 || trial.contents.contents.length > 12 || trial.overflow)) {
-      cards.push(batch);
-      batch = [it];
+  const wrap = (bubbles) => ({ type: "flex", altText: `${label} 比賽結果`, contents: { type: "carousel", contents: bubbles } });
+  const all = resultBubbles(items, liffId, iconUrl);
+  const msgs = [];
+  let cur = [];
+  let full = false;
+  for (const x of all) {
+    const next = [...cur, x.bubble];
+    if (cur.length && (next.length > 12 || size(wrap(next)) > 45000)) {
+      msgs.push(cur);
+      cur = [x.bubble];
+      if (msgs.length === 4) { full = true; cur = []; break; }
     } else {
-      batch = tryBatch;
+      cur = next;
     }
-    if (cards.length === 4) { batch = []; break; }
-    shown += 1;
   }
-  if (batch.length && cards.length < 4) cards.push(batch);
-  shown = cards.reduce((n, b) => n + b.length, 0);
-  if (shown < items.length) t += `\n\n※ 當天比賽較多，卡片只顯示前 ${shown} 場，其餘請到網站查看`;
-  await line.reply(ev.replyToken, [{ type: "text", text: t }, ...cards.map((b) => resultsMessage(b, liffId, iconUrl, `${label} 比賽結果`))], token);
+  if (cur.length && msgs.length < 4) msgs.push(cur);
+  const sentCount = msgs.reduce((n, m) => n + m.length, 0);
+  if (full || sentCount < all.length) {
+    // 卡片放不完：說明完整放進去的有幾場比賽
+    const cut = all[sentCount] ? all[sentCount].i : items.length; // 第一個沒放完整的比賽
+    t += cut > 0
+      ? `\n\n※ 結果較多，卡片只放得下前 ${cut} 場比賽${cut < items.length ? `（第 ${cut + 1} 場起只有部分或沒有卡片）` : ""}，完整結果請到網站查看`
+      : "\n\n※ 結果較多，卡片只放得下部分賽程，完整結果請到網站查看";
+  }
+  const ok = await line.reply(ev.replyToken, [{ type: "text", text: t }, ...msgs.map(wrap)], token);
+  if (!ok) {
+    // 卡片被 LINE 拒收時，至少回覆文字和網站連結（回覆一定要有，不能靜悄悄失敗）
+    const links = items.map((it) => `${it.ev.title || "匹克球揪團"}：https://liff.line.me/${liffId}?view=match&e=${it.ev.id}`).join("\n");
+    await line.reply(ev.replyToken, [{ type: "text", text: `${t}\n\n完整結果請看網站：\n${links}` }], token);
+  }
 }
 
 // ---------- 比賽模式：參賽名單／賽程 ----------

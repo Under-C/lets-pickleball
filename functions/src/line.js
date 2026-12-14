@@ -48,7 +48,9 @@ async function reply(replyToken, messages, accessToken) {
   });
   if (!res.ok) {
     console.error("LINE reply failed", res.status, await res.text());
+    return false;
   }
+  return true;
 }
 
 // 依照訊息來源（群組 / 多人聊天室 / 一對一）取得使用者名稱與頭像

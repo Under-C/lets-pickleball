@@ -26,8 +26,10 @@ function statusText(mainCount, waitCount, capacity) {
   return "額滿囉！剛剛好一場";
 }
 
+// LINE 不接受空白文字（整則訊息會被拒收），空字串一律換成「-」
 function text(t, opts = {}) {
-  return { type: "text", text: t, wrap: true, color: NAVY, ...opts };
+  const s = t == null ? "" : String(t);
+  return { type: "text", text: s.trim() ? s : "-", wrap: true, color: NAVY, ...opts };
 }
 
 // 圖示放在網站上（docs/icons），iconUrl 是 .../paddle.png，由它推出網站根目錄
@@ -440,7 +442,7 @@ function scheduleBubbles(ev, m, liffId, iconUrl) {
     type: "box", layout: "horizontal", spacing: "md", alignItems: "center",
     contents: [
       text(team(t), { size: "md", flex: 6, wrap: true, weight: win ? "bold" : "regular", color: v ? GRAY : NAVY }),
-      text(v ? "" : String(score), { size: "lg", flex: 1, align: "end", weight: "bold", color: v ? GRAY : win ? ORANGE : GRAY }),
+      text(v ? "-" : String(score), { size: "lg", flex: 1, align: "end", weight: "bold", color: v ? GRAY : win ? ORANGE : GRAY }),
     ],
   });
   const out = [];
@@ -467,6 +469,16 @@ function scheduleBubbles(ev, m, liffId, iconUrl) {
       footer: resultFooter(liffId, ev.id),
     });
   }
+  return out;
+}
+
+// 發布結果用：把每場比賽的卡片（總結＋賽程各頁）攤平成一串，交給呼叫端依大小分裝成多則訊息
+function resultBubbles(items, liffId, iconUrl) {
+  const out = [];
+  items.forEach((it, i) => {
+    out.push({ i, bubble: summaryBubble(it.ev, it.match, it.rows, liffId, iconUrl) });
+    for (const b of scheduleBubbles(it.ev, it.match, liffId, iconUrl)) out.push({ i, bubble: b });
+  });
   return out;
 }
 
@@ -592,4 +604,4 @@ function matchInfoMessage(kind, items, liffId, iconUrl) {
   return { type: "flex", altText, contents: bubbles.length === 1 ? bubbles[0] : { type: "carousel", contents: bubbles.slice(0, 10) } };
 }
 
-module.exports = { eventBubble, eventsCarousel, eventMessage, confirmMessage, createPreviewMessage, statusText, nameList, matchPickMessage, scoreConfirmMessage, resultsMessage, matchInfoMessage };
+module.exports = { eventBubble, eventsCarousel, eventMessage, confirmMessage, createPreviewMessage, statusText, nameList, matchPickMessage, scoreConfirmMessage, resultsMessage, resultBubbles, matchInfoMessage };
