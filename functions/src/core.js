@@ -98,6 +98,9 @@ async function getGroup(gid) {
 const inList = (list, uid) => Array.isArray(list) && list.includes(uid);
 const isGroupAdmin = (group, uid, user) => isSuper(user) || (!!group && inList(group.admins, uid));
 const isGroupMember = (group, uid, user) => isGroupAdmin(group, uid, user) || (!!group && inList(group.members, uid));
+// 管理者可以從群組名單挑選的人：群組成員或群組管理員，且沒有被封鎖
+const isPickableMember = (group, uid) => !!group && !!uid && !uid.startsWith("manual_")
+  && (inList(group.members, uid) || inList(group.admins, uid)) && !inList(group.blocked, uid);
 
 // 群組內的個別權限欄位
 const PERM_FIELDS = { create: "canCreate", manage: "canManage", block: "canBlock" };
@@ -282,22 +285,38 @@ async function cancelEvent({ eventId, uid, force = false, by, byName, source = "
 }
 
 /**
- * 管理員手動新增報名者（只需名字，佔一個名額）。
- * 不受「關閉報名」與開始時間限制。
+ * 管理員新增報名者，佔一個名額。不受「關閉報名」與開始時間限制。
+ *  - memberUid：從群組成員挑選（等於代替本人報名，本人會在「我的報名」看到）
+ *  - name：手動輸入名字（沒有 LINE 帳號的人）
  */
-async function adminAddEntry({ eventId, name, by, byName, source = "web" }) {
+async function adminAddEntry({ eventId, name, memberUid, by, byName, source = "web" }) {
   const evRef = db().doc(`events/${eventId}`);
   return db().runTransaction(async (tx) => {
     const eSnap = await tx.get(evRef);
     if (!eSnap.exists) throw new AppError("not-found", "找不到這場揪團");
     const ev = eSnap.data();
     const entries = [...(ev.entries || [])];
-    const uid = `manual_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
-    entries.push({ uid, name, at: Date.now(), manual: true, addedBy: by });
-    tx.update(evRef, { entries, updatedAt: FieldValue.serverTimestamp() });
+    let entry;
+    const patch = {};
+    if (memberUid) {
+      if (entries.some((e) => e.uid === memberUid)) throw new AppError("invalid", "這個人已經在報名名單上");
+      const gSnap = ev.groupId ? await tx.get(db().doc(`groups/${ev.groupId}`)) : null;
+      const group = gSnap && gSnap.exists ? { id: gSnap.id, ...gSnap.data() } : null;
+      if (!isPickableMember(group, memberUid)) throw new AppError("invalid", "只能挑選這個群組的成員（被封鎖的人不能加入）");
+      const uSnap = await tx.get(db().doc(`users/${memberUid}`));
+      entry = { uid: memberUid, name: (uSnap.exists && uSnap.data().displayName) || "LINE 用戶", at: Date.now(), addedBy: by };
+      patch.memberIds = FieldValue.arrayUnion(memberUid);
+    } else {
+      const uid = `manual_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
+      entry = { uid, name, at: Date.now(), manual: true, addedBy: by };
+    }
+    entries.push(entry);
+    tx.update(evRef, { ...patch, entries, updatedAt: FieldValue.serverTimestamp() });
     const position = positionOf(entries.length - 1, ev.capacity);
-    logEntryChange(tx, evRef, { action: "add", target: who(uid, name), by: who(by, byName), position, manual: true, source });
-    return { position, ev: { ...ev, id: eventId, entries } };
+    const log = { action: "add", target: who(entry.uid, entry.name), by: who(by, byName), position, source };
+    if (entry.manual) log.manual = true;
+    logEntryChange(tx, evRef, log);
+    return { position, entry, ev: { ...ev, id: eventId, entries } };
   });
 }
 
@@ -322,7 +341,7 @@ module.exports = {
   ensureWmCode,
   AppError, DAY_MS, splitEntries, positionOf,
   upsertUser, getUser, isSuper,
-  getGroup, isGroupAdmin, isGroupMember, permsOf, canManageEvent, PERM_FIELDS, registerGroup, ensureMember, removeMember, groupsOfUser,
+  getGroup, isGroupAdmin, isGroupMember, isPickableMember, permsOf, canManageEvent, PERM_FIELDS, registerGroup, ensureMember, removeMember, groupsOfUser,
   logEntryChange, who,
   joinBlocker, cancelBlocker, joinEvent, cancelEvent, adminAddEntry, upcomingEvents,
 };

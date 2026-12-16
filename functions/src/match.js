@@ -166,11 +166,13 @@ function intIn(v, [lo, hi], label) {
   return n;
 }
 
-// 出賽名單：報名名單裡的人用 uid，另外加的人只給名字
-function resolvePlayers(ev, list, prev = []) {
+// 出賽名單：報名名單裡的人、從群組成員挑的人用 uid，另外加的人只給名字
+// members：這次從群組成員挑選、已在 applyMatchOp 驗證過的 uid → 名字
+function resolvePlayers(ev, list, prev = [], members = new Map()) {
   if (!Array.isArray(list)) throw new AppError("invalid", "請選擇參加人員");
   const byUid = new Map((ev.entries || []).map((e) => [e.uid, e.name]));
   for (const p of prev) if (!byUid.has(p.uid)) byUid.set(p.uid, p.name);
+  for (const [u, n] of members) if (!byUid.has(u)) byUid.set(u, n);
   const out = [];
   const seen = new Set();
   for (const item of list.slice(0, LIMITS.players + 5)) {
@@ -215,7 +217,7 @@ const findGame = (match, gameId) => {
  * ctx: { ev, uid, canManage, now, rand }
  */
 function reduce(match, op, data, ctx) {
-  const { ev, uid, canManage, now = Date.now(), rand } = ctx;
+  const { ev, uid, canManage, now = Date.now(), rand, members } = ctx;
   const needManage = () => { if (!canManage) throw new AppError("forbidden", "只有能管理這場揪團的人可以操作"); };
   const needMatch = () => { if (!match) throw new AppError("not_found", "這場揪團還沒有開啟比賽"); };
 
@@ -228,7 +230,7 @@ function reduce(match, op, data, ctx) {
         format,
         courts: intIn(data.courts, LIMITS.courts, "同時進行場數"),
         perPlayer: intIn(data.perPlayer, LIMITS.perPlayer, "每人場數"),
-        players: resolvePlayers(ev, data.players, match ? match.players : []),
+        players: resolvePlayers(ev, data.players, match ? match.players : [], members),
         games: [],
         status: "setup",
         createdBy: match ? match.createdBy : uid,
@@ -259,7 +261,7 @@ function reduce(match, op, data, ctx) {
       // 比賽中換人、改同時場數或每人場數：只重排待打場次
       needManage(); needMatch();
       if (match.status === "ended") throw new AppError("invalid", "比賽已結束");
-      const list = resolvePlayers(ev, data.players, match.players);
+      const list = resolvePlayers(ev, data.players, match.players, members);
       const keep = new Set(list.map((p) => p.uid));
       const merged = list.slice();
       for (const p of match.players) if (!keep.has(p.uid)) merged.push({ ...p, out: true });
@@ -308,14 +310,7 @@ function reduce(match, op, data, ctx) {
       if (new Set(all).size !== all.length) throw new AppError("invalid", "同一個人不能在同一場出現兩次");
       const keepOld = new Set([...g.a, ...g.b]); // 已經在這場的人（即使後來被換下）可以保留
       for (const u of all) if (!active.has(u) && !keepOld.has(u)) throw new AppError("invalid", "只能指定有勾選參賽的人");
-      if (g.status === "playing") {
-        const busy = new Set(match.games.filter((x) => x.status === "playing" && x.id !== g.id).flatMap((x) => [...x.a, ...x.b]));
-        const clash = all.filter((u) => busy.has(u));
-        if (clash.length) {
-          const names = nameMap(match);
-          throw new AppError("invalid", `${clash.map((u) => names.get(u)).join("、")} 正在其他場地比賽中`);
-        }
-      }
+      // 不檢查是否正在其他場地比賽（2026-12-16 依需求拿掉），調整過程中允許同一人暫時出現在兩個場地
       g.a = a;
       g.b = b;
       g.lineupBy = uid;
@@ -358,6 +353,15 @@ function reduce(match, op, data, ctx) {
   }
 }
 
+// 群組成員（沒被封鎖）才能被挑進名單；回傳 uid → 名字
+async function memberNames(tx, group, uids) {
+  const ok = uids.filter((u) => core.isPickableMember(group, u));
+  if (ok.length !== uids.length) throw new AppError("invalid", "只能挑選這個群組的成員（被封鎖的人不能加入）");
+  if (!ok.length) return new Map();
+  const snaps = await tx.getAll(...ok.map((u) => db().doc(`users/${u}`)));
+  return new Map(snaps.map((s, i) => [ok[i], (s.exists && s.data().displayName) || "LINE 用戶"]));
+}
+
 /** 讀取揪團、檢查權限並套用操作（transaction） */
 async function applyMatchOp({ eventId, uid, op, data = {} }) {
   const ref = db().doc(`events/${String(eventId)}`);
@@ -368,13 +372,102 @@ async function applyMatchOp({ eventId, uid, op, data = {} }) {
     const [user, group] = await Promise.all([core.getUser(uid), core.getGroup(ev.groupId)]);
     if (!core.isGroupMember(group, uid, user)) throw new AppError("forbidden", "你不在這個群組");
     const canManage = !!group && core.canManageEvent(group, ev, uid, user);
+    // 出賽名單裡不在報名名單、也不在比賽裡的 uid：必須是群組成員（管理者從群組成員挑的人）
+    let members = new Map();
+    if ((op === "setup" || op === "update") && Array.isArray(data.players) && canManage) {
+      const known = new Set([...(ev.entries || []).map((e) => e.uid), ...((ev.match && ev.match.players) || []).map((p) => p.uid)]);
+      const picked = [...new Set(data.players.map((p) => (p && p.uid ? String(p.uid) : "")).filter((u) => u && !known.has(u)))];
+      members = await memberNames(tx, group, picked);
+    }
     const before = ev.match ? JSON.parse(JSON.stringify(ev.match)) : null;
-    const after = reduce(before, op, data, { ev, uid, canManage });
+    const after = reduce(before, op, data, { ev, uid, canManage, members });
     tx.update(ref, { match: after === null ? FieldValue.delete() : after });
     return { ev: { id: snap.id, ...ev }, match: after, canManage };
   });
 }
 
+
+// ---------- 報名名單替換 ----------
+/**
+ * 比賽裡把 oldUid 換成 newPlayer：進行中與未開始的場次改由新的人打，已完成／作廢的留給原本的人。
+ * 原本的人有打過（已完成或作廢）就標記換下，沒打過就從名單移除。不重排其他場次。
+ * 回傳改了幾場；比賽裡沒有這個人時回傳 0 且不改動。
+ */
+function replaceInMatch(match, oldUid, newPlayer, now = Date.now()) {
+  if (!match || !(match.players || []).some((p) => p.uid === oldUid)) return 0;
+  const existing = match.players.find((p) => p.uid === newPlayer.uid);
+  if (existing && !existing.out) throw new AppError("invalid", `${existing.name} 已經在比賽名單裡，請改用比賽頁的「換人」`);
+  let changed = 0;
+  for (const g of match.games || []) {
+    if (g.status !== "pending" && g.status !== "playing") continue;
+    const sw = (t) => t.map((u) => (u === oldUid ? newPlayer.uid : u));
+    if ([...g.a, ...g.b].includes(oldUid)) { g.a = sw(g.a); g.b = sw(g.b); changed++; }
+  }
+  const played = (match.games || []).some((g) => [...g.a, ...g.b].includes(oldUid));
+  match.players = match.players.flatMap((p) => {
+    if (p.uid === oldUid) return played ? [{ ...p, out: true }] : [];
+    if (p.uid === newPlayer.uid) { const q = { ...p }; delete q.out; return [q]; }
+    return [p];
+  });
+  if (!existing) match.players.push(newPlayer);
+  match.updatedAt = now;
+  return changed;
+}
+
+/**
+ * 管理者把報名名單上的某人換成另一個人（群組成員 newUid，或手動輸入的 newName），位置不變。
+ * 這場有比賽時一併換掉比賽裡進行中與未開始的場次。
+ */
+async function replaceEntry({ eventId, oldUid, newUid, newName, by, byName }) {
+  const ref = db().doc(`events/${String(eventId)}`);
+  return db().runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) throw new AppError("not-found", "找不到這場揪團");
+    const ev = snap.data();
+    const entries = [...(ev.entries || [])];
+    const idx = entries.findIndex((e) => e.uid === oldUid);
+    if (idx < 0) throw new AppError("not-registered", "這個人已經不在名單上，請重新整理");
+    const old = entries[idx];
+    let entry;
+    if (newUid) {
+      if (newUid === oldUid) throw new AppError("invalid", "換成的人和原本的人相同");
+      if (entries.some((e) => e.uid === newUid)) throw new AppError("invalid", "這個人已經在報名名單上");
+      const group = ev.groupId ? await core.getGroup(ev.groupId) : null;
+      const names = await memberNames(tx, group, [newUid]);
+      entry = { uid: newUid, name: names.get(newUid), at: Date.now(), addedBy: by };
+    } else {
+      const name = String(newName || "").trim().slice(0, 30);
+      if (!name) throw new AppError("invalid", "請輸入名字或選擇群組成員");
+      entry = { uid: `manual_${Date.now().toString(36)}${shortId().slice(0, 5)}`, name, at: Date.now(), manual: true, addedBy: by };
+    }
+    entries[idx] = entry;
+    const patch = { entries, updatedAt: FieldValue.serverTimestamp() };
+    // memberIds 只放真的 LINE 帳號
+    const memberIds = new Set(ev.memberIds || []);
+    memberIds.delete(oldUid);
+    if (!entry.manual) memberIds.add(entry.uid);
+    patch.memberIds = [...memberIds];
+    let games = 0;
+    if (ev.match) {
+      const m = JSON.parse(JSON.stringify(ev.match));
+      games = replaceInMatch(m, oldUid, { uid: entry.uid, name: entry.name, ...(entry.manual ? { manual: true } : {}) });
+      if (games || m.players.length !== ev.match.players.length || m.players.some((p, i) => p.uid !== ev.match.players[i].uid)) patch.match = m;
+    }
+    tx.update(ref, patch);
+    const log = {
+      action: "replace",
+      from: core.who(old.uid, old.name),
+      target: core.who(entry.uid, entry.name),
+      by: core.who(by, byName),
+      position: core.positionOf(idx, ev.capacity),
+      source: "web",
+    };
+    if (entry.manual) log.manual = true;
+    if (games) log.games = games;
+    core.logEntryChange(tx, ref, log);
+    return { entry, games, position: log.position };
+  });
+}
 
 // ---------- 排名 ----------
 // 只計算已完成（done）的場次；作廢、未打的不算。
@@ -412,4 +505,4 @@ function teamName(match, team, names = nameMap(match)) {
   return team.map((u) => names.get(u) || "?").join("/");
 }
 
-module.exports = { standings, TEAM, FORMAT_LABEL, LIMITS, buildSchedule, bestSchedule, scheduleCost, assignCourts, regenerate, reduce, applyMatchOp, teamName, nameMap };
+module.exports = { standings, TEAM, FORMAT_LABEL, LIMITS, buildSchedule, bestSchedule, scheduleCost, assignCourts, regenerate, reduce, applyMatchOp, teamName, nameMap, replaceInMatch, replaceEntry };

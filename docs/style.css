@@ -303,3 +303,11 @@ button.match-btn.live { background: #FFF3E3; border-color: #FFAE5C; }
 .log-sub { color: #F28A2E; }
 .log-tag { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 8px; padding: 0 6px; white-space: nowrap; }
 .log.old .log-text { color: var(--muted); }
+
+/* 從群組成員挑人 */
+.entry-acts { display: flex; gap: 6px; flex-shrink: 0; }
+.picker { margin-top: 8px; padding: 10px; border: 1px solid var(--line); border-radius: 12px; display: flex; flex-direction: column; gap: 8px; background: #fff; }
+.picker .members { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; max-height: 260px; overflow: auto; }
+.picker .member { display: flex; align-items: center; gap: 6px; padding: 6px 8px; font-size: 13px; text-align: left; border: 1px solid var(--line); border-radius: 10px; background: #FFFDF7; }
+.picker .member img { width: 22px; height: 22px; border-radius: 50%; object-fit: cover; flex-shrink: 0; }
+.picker .member span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

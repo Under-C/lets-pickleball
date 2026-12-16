@@ -38,7 +38,10 @@ const S = {
   homeTab: "list",       // 揪團頁分頁：list 近期揪團 / calendar 行事曆
   myTab: "joined",       // 我的頁分頁：joined 我的報名 / stats 我的戰績 / manage 我管理的揪團
   openEntries: new Set(),
-  entryLogs: {},         // 我管理的揪團：揪團 ID -> { loading, logs, err }（報名異動紀錄）
+  entryLogs: {},
+  cands: {},             // 揪團 ID -> { loading, list, err }：可以挑選的群組成員
+  pick: null,            // 我管理的揪團：挑人面板 { eventId, mode: "add" | "replace", oldUid, oldName }
+  mPickOpen: false,      // 比賽設定：是否打開「從群組挑人」         // 我管理的揪團：揪團 ID -> { loading, logs, err }（報名異動紀錄）
   userQ: "",
   usersUnsub: null,
   groups: [],            // 看得到的群組
@@ -637,7 +640,7 @@ const SHELL = {
         <b class="row">${ic("note")}我管理的揪團（有開團或揪團管理權限的人）</b>
         <p>到「<b>我的</b>」頁，上方切換到「<b>我管理的揪團</b>」，就可以：</p>
         <p>・新增揪團、編輯、複製到下週、刪除</p>
-        <p>・查看名單，輸入名字新增人員或刪除人員</p>
+        <p>・查看名單：新增人員（輸入名字，或從群組成員挑人代替他報名）、「編輯」把某人換成別人（有比賽時，進行中與還沒打的場次一起換）、刪除人員，以及查看「異動紀錄」</p>
         <p>・關閉／開放報名</p>
         <p>・開啟「比賽模式」（見下方說明）</p>
         <p>列表分成「即將到來」和「已結束」兩個分頁，已結束的揪團保留近 120 天。</p>
@@ -666,7 +669,8 @@ const SHELL = {
         <p class="muted">比分確認後就定案，不需要對手確認。有爭議請主揪修改比分，或把那一場「作廢」（作廢的場次不計入戰績，也不會自動重打）。</p>
         <p><b>主揪可以隨時</b></p>
         <p>・換人／修改設定：增減參賽的人，只重排還沒開打的場次，已打完的不變</p>
-        <p>・單場「換人」：在某一場按「換人」，從勾選參賽的人裡指定誰上場（例如有人臨時休息），只改那一場，其他場次不變；記錯人時已完成的場次也能修正</p>
+        <p>・單場「換人」：在某一場按「換人」，從勾選參賽的人裡指定誰上場（例如有人臨時休息），只改那一場，其他場次不變；正在其他場地比賽的人也可以換上（名字後面會標「比賽中」）；記錯人時已完成的場次也能修正</p>
+        <p>・比賽名單可以「從群組成員挑人」，戰績會記在本人帳號；手動輸入名字的人戰績不會累積</p>
         <p>・結束比賽：還沒打的場次不列入計算（之後也能按「繼續比賽」）</p>
         <p>・刪除比賽：所有場次和比分一起刪除（戰績也會一起扣除），揪團本身不會刪除</p>
       </div>
@@ -814,8 +818,9 @@ function updateAdminEvents() {
     const { main, wait } = split(e);
     const open = S.openEntries.has(e.id);
     const entries = (e.entries || []).map((x, i) => `
-      <div class="entry"><span>${i < e.capacity ? `正取 ${i + 1}` : `候補 ${i - e.capacity + 1}`}｜${esc(x.name)}${x.manual ? ` <span class="muted">（管理員新增）</span>` : ""}</span>
-      <button class="small danger" data-act="removeEntry" data-id="${e.id}" data-uid="${esc(x.uid)}" data-name="${esc(x.name)}">刪除</button></div>`).join("");
+      <div class="entry"><span>${i < e.capacity ? `正取 ${i + 1}` : `候補 ${i - e.capacity + 1}`}｜${esc(x.name)}${x.manual ? ` <span class="muted">（管理員新增）</span>` : x.addedBy ? ` <span class="muted">（管理員代報）</span>` : ""}</span>
+      <span class="entry-acts"><button class="small" data-act="pickReplace" data-id="${e.id}" data-uid="${esc(x.uid)}" data-name="${esc(x.name)}">編輯</button>
+      <button class="small danger" data-act="removeEntry" data-id="${e.id}" data-uid="${esc(x.uid)}" data-name="${esc(x.name)}">刪除</button></span></div>`).join("");
     const isOpen = e.status === "open";
     const ended = e.end <= now;
     const badge = ended ? `<span class="badge closed">已結束</span>`
@@ -840,6 +845,8 @@ function updateAdminEvents() {
           <input id="add-${e.id}" maxlength="30" placeholder="輸入名字新增報名者">
           <button class="small primary" data-act="addEntry" data-id="${e.id}" style="white-space:nowrap">＋ 新增</button>
         </div>
+        <button class="small" data-act="pickAdd" data-id="${e.id}" style="margin-top:6px">${ic("people", 14)} 從群組成員挑人報名</button>
+        ${S.pick?.eventId === e.id ? pickerHtml(e) : ""}
         <div class="acts" style="margin-top:8px">
           <button class="small" data-act="toggleLogs" data-id="${e.id}">${S.entryLogs[e.id] ? "收起異動紀錄" : "異動紀錄"}</button>
           ${S.entryLogs[e.id] ? `<button class="small" data-act="reloadLogs" data-id="${e.id}">重新整理</button>` : ""}
@@ -850,7 +857,7 @@ function updateAdminEvents() {
   };
   // 重新整理列表時，保留正在輸入的名字與游標
   const typed = {};
-  document.querySelectorAll("input[id^='add-']").forEach((i) => { if (i.value) typed[i.id] = i.value; });
+  document.querySelectorAll("input[id^='add-'], input[id^='pickq-']").forEach((i) => { if (i.value) typed[i.id] = i.value; });
   const focusId = document.activeElement?.id;
 
   document.getElementById("upList").innerHTML = up.length ? up.map(item).join("") : `<div class="empty">沒有即將到來的揪團</div>`;
@@ -859,7 +866,110 @@ function updateAdminEvents() {
   document.getElementById("pastCount").textContent = past.length ? `(${past.length})` : "";
 
   for (const [k, v] of Object.entries(typed)) { const i = document.getElementById(k); if (i) i.value = v; }
-  if (focusId?.startsWith("add-")) document.getElementById(focusId)?.focus();
+  if (focusId?.startsWith("add-") || focusId?.startsWith("pickq-")) document.getElementById(focusId)?.focus();
+  if (S.pick) refreshPickList();
+}
+
+// ---------- 從群組成員挑人 ----------
+async function loadCands(eventId, force = false) {
+  const c = S.cands[eventId];
+  if (c && (c.loading || (c.list && !force))) return;
+  S.cands[eventId] = { loading: true };
+  try {
+    const r = await call("adminListEventCandidates", { eventId });
+    S.cands[eventId] = { list: r.members || [] };
+  } catch (err) {
+    S.cands[eventId] = { list: [], err: err.message };
+  }
+  if (S.pick) refreshPickList();
+  if (S.mPickOpen) refreshMatchPickList();
+}
+
+// 依搜尋字串過濾成員；exclude：已在名單上的 uid
+function filterCands(eventId, q, exclude) {
+  const c = S.cands[eventId];
+  if (!c || c.loading) return { html: `<div class="muted">讀取群組成員中…</div>`, n: 0 };
+  if (c.err) return { html: `<div class="muted">⚠️ ${esc(c.err)}</div>`, n: 0 };
+  const k = q.trim().toLowerCase();
+  const list = c.list.filter((m) => !exclude.has(m.uid) && (!k || m.name.toLowerCase().includes(k)));
+  return { list: list.slice(0, 40), n: list.length };
+}
+
+const memberBtn = (m, act, id) => `<button class="member" data-act="${act}" data-id="${id}" data-uid="${esc(m.uid)}" data-name="${esc(m.name)}">${m.pictureUrl ? `<img src="${esc(m.pictureUrl)}" alt="">` : ic("user", 18)}<span>${esc(m.name)}</span></button>`;
+
+function pickListHtml(e) {
+  const q = document.getElementById(`pickq-${e.id}`)?.value || "";
+  const exclude = new Set((e.entries || []).map((x) => x.uid));
+  const r = filterCands(e.id, q, exclude);
+  if (!r.list) return r.html;
+  const more = r.n > r.list.length ? `<div class="muted">還有 ${r.n - r.list.length} 位，請輸入名字搜尋</div>` : "";
+  return (r.list.length ? r.list.map((m) => memberBtn(m, "pickMember", e.id)).join("") : `<div class="muted">${q ? "找不到符合的群組成員" : "沒有可以挑選的群組成員"}</div>`) + more;
+}
+
+function refreshPickList() {
+  const e = S.events.find((x) => x.id === S.pick?.eventId);
+  const box = e && document.getElementById(`picklist-${e.id}`);
+  if (box) box.innerHTML = pickListHtml(e);
+}
+
+function pickerHtml(e) {
+  const p = S.pick;
+  const replace = p.mode === "replace";
+  const matchNote = replace && e.match && e.match.players?.some((x) => x.uid === p.oldUid && !x.out)
+    ? `<p class="muted" style="margin:0">這場有比賽：「${esc(p.oldName)}」進行中與還沒打的場次會改由新的人打，已打完的場次保留在原本的人名下。</p>` : "";
+  return `
+  <div class="picker">
+    <b>${replace ? `把「${esc(p.oldName)}」換成…` : "從群組成員挑人報名"}</b>
+    ${replace ? "" : `<p class="muted" style="margin:0">等於代替本人報名，他會在自己的「我的報名」看到這場，也可以自己取消。</p>`}
+    ${matchNote}
+    <input id="pickq-${e.id}" maxlength="30" placeholder="${replace ? "搜尋群組成員，或輸入名字" : "搜尋群組成員"}">
+    <div class="members" id="picklist-${e.id}"></div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap">
+      ${replace ? `<button class="small" data-act="pickManual" data-id="${e.id}">用輸入的名字取代（不綁帳號）</button>` : ""}
+      <button class="small" data-act="pickClose">取消</button>
+    </div>
+  </div>`;
+}
+
+$app.addEventListener("input", (e) => {
+  if (e.target.id?.startsWith("pickq-")) refreshPickList();
+  if (e.target.id === "mPickQ") refreshMatchPickList();
+});
+
+async function doReplace(eventId, member, name, btn) {
+  const p = S.pick;
+  const ev = S.events.find((x) => x.id === eventId);
+  const inMatch = ev?.match?.players?.some((x) => x.uid === p.oldUid && !x.out);
+  const label = member ? member.name : name;
+  if (!confirm(`把「${p.oldName}」換成「${label}」？${member ? "" : "\n（手動輸入的名字不會綁定 LINE 帳號）"}${inMatch ? "\n比賽中進行中與還沒打的場次也會一起換人。" : ""}`)) return;
+  if (btn) btn.disabled = true;
+  try {
+    const r = await call("adminReplaceEntry", { eventId, uid: p.oldUid, ...(member ? { memberUid: member.uid } : { name }) });
+    S.pick = null;
+    toast(`已換成「${r.name}」${r.games ? `，比賽 ${r.games} 場一起換人` : ""}`);
+    if (S.entryLogs[eventId]) loadLogs(eventId);
+    updateAdminEvents();
+  } catch (err) {
+    toast(`⚠️ ${err.message}`);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function doAddMember(eventId, member, btn) {
+  if (!confirm(`幫「${member.name}」報名這場？\n他會在自己的「我的報名」看到，也可以自己取消。`)) return;
+  if (btn) btn.disabled = true;
+  try {
+    const r = await call("adminAddEntry", { eventId, memberUid: member.uid });
+    S.pick = null;
+    toast(r.position.type === "main" ? `已幫「${r.name}」報名，正取第 ${r.position.n} 位` : `已幫「${r.name}」報名，候補第 ${r.position.n} 位`);
+    if (S.entryLogs[eventId]) loadLogs(eventId);
+    updateAdminEvents();
+  } catch (err) {
+    toast(`⚠️ ${err.message}`);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 // ---------- 報名異動紀錄 ----------
@@ -886,6 +996,7 @@ function logText(x) {
     case "cancel": return `${t}取消報名（原${posText(x.position)}）${promoted}`;
     case "add": return `${by} 新增${t}，${posText(x.position)}`;
     case "remove": return `${by} 刪除${t}（原${posText(x.position)}）${promoted}`;
+    case "replace": return `${by} 把「${esc(x.from?.name || "")}」換成${t}（${posText(x.position)}）${x.games ? `<br><span class="log-sub">→ 比賽 ${x.games} 場一起換人</span>` : ""}`;
     case "capacity": return `${by} 把人數上限從 ${x.from} 改為 ${x.to}`;
     case "status": return `${by} ${x.to === "closed" ? "關閉報名" : "開放報名"}`;
     default: return esc(x.action);
@@ -900,7 +1011,7 @@ function logsHtml(e) {
   const src = { line: "LINE", web: "網站" };
   const rows = logs.map((x) => ({ ts: x.ts, html: logText(x), tag: src[x.source] || "" }));
   // 紀錄功能上線前就在名單裡的人：用名單上的報名時間補上
-  const logged = new Set(logs.filter((x) => x.action === "join" || x.action === "add").map((x) => x.target?.uid));
+  const logged = new Set(logs.filter((x) => x.action === "join" || x.action === "add" || x.action === "replace").map((x) => x.target?.uid));
   (e.entries || []).forEach((x, i) => {
     if (logged.has(x.uid) || !x.at) return;
     const who = x.manual ? `管理員新增「${esc(x.name)}」` : `「${esc(x.name)}」報名`;
@@ -1341,11 +1452,11 @@ function initMatchForm(ev) {
   const m = ev.match;
   if (m) {
     return { format: m.format, courts: m.courts, perPlayer: m.perPlayer,
-      checked: new Set(m.players.filter((p) => !p.out).map((p) => p.uid)), extras: [] };
+      checked: new Set(m.players.filter((p) => !p.out).map((p) => p.uid)), extras: [], members: [] };
   }
   const { main } = split(ev);
   const k = 4;
-  return { format: "doubles", courts: main.length >= 2 * k ? 2 : 1, perPlayer: 4, checked: new Set(main.map((e) => e.uid)), extras: [] };
+  return { format: "doubles", courts: main.length >= 2 * k ? 2 : 1, perPlayer: 4, checked: new Set(main.map((e) => e.uid)), extras: [], members: [] };
 }
 
 // 表單的候選名單：報名名單＋比賽裡已有的人（含手動加入、已換下的人）
@@ -1357,12 +1468,28 @@ function matchCandidates(ev) {
   return list;
 }
 
+function matchPickListHtml() {
+  const ev = matchEvent();
+  if (!ev || !S.mForm) return "";
+  const q = document.getElementById("mPickQ")?.value || "";
+  const exclude = new Set([...matchCandidates(ev).map((c) => c.uid), ...S.mForm.members.map((m) => m.uid)]);
+  const r = filterCands(ev.id, q, exclude);
+  if (!r.list) return r.html;
+  const more = r.n > r.list.length ? `<div class="muted">還有 ${r.n - r.list.length} 位，請輸入名字搜尋</div>` : "";
+  return (r.list.length ? r.list.map((m) => memberBtn(m, "mPickMember", ev.id)).join("") : `<div class="muted">${q ? "找不到符合的群組成員" : "沒有其他可以挑選的群組成員"}</div>`) + more;
+}
+
+function refreshMatchPickList() {
+  const box = document.getElementById("mPickList");
+  if (box) box.innerHTML = matchPickListHtml();
+}
+
 function matchFormHtml(ev) {
   const f = S.mForm;
   const m = ev.match;
   const running = m && m.status !== "setup";
   const cands = matchCandidates(ev);
-  const n = f.checked.size + f.extras.length;
+  const n = f.checked.size + f.extras.length + f.members.length;
   const k = TEAM_SIZE[f.format] * 2;
   const est = Math.floor((n * f.perPlayer) / k);
   const uneven = (n * f.perPlayer) % k !== 0;
@@ -1384,12 +1511,18 @@ function matchFormHtml(ev) {
     <label>參加人員（${n} 人）</label>
     <div class="pick">
       ${cands.map((c) => `<label class="check"><input type="checkbox" data-mf="player" value="${esc(c.uid)}" ${f.checked.has(c.uid) ? "checked" : ""}> ${esc(c.name)}${c.wait ? ` <span class="muted">候補</span>` : ""}${c.manual ? ` <span class="muted">手動加入</span>` : ""}</label>`).join("")}
+      ${f.members.map((x, i) => `<label class="check"><input type="checkbox" checked data-act="mDropMember" data-i="${i}"> ${esc(x.name)} <span class="muted">群組成員</span></label>`).join("")}
       ${f.extras.map((x, i) => `<label class="check"><input type="checkbox" checked data-act="mDropExtra" data-i="${i}"> ${esc(x)} <span class="muted">新加入</span></label>`).join("")}
     </div>
     <div style="display:flex;gap:6px">
       <input id="mExtra" maxlength="30" placeholder="加入沒報名的人（輸入名字）">
       <button type="button" class="small" data-act="mAddExtra" style="white-space:nowrap">＋ 加入</button>
     </div>
+    <button type="button" class="small" data-act="mPickToggle">${ic("people", 14)} ${S.mPickOpen ? "收起群組成員" : "從群組成員挑人（戰績會記在本人帳號）"}</button>
+    ${S.mPickOpen ? `<div class="picker">
+      <input id="mPickQ" maxlength="30" placeholder="搜尋群組成員">
+      <div class="members" id="mPickList"></div>
+    </div>` : ""}
     <p class="hint">${n < k ? `${FMT[f.format]}至少需要 ${k} 人` : `預計共 <b>${est}</b> 場${uneven ? `（人數除不盡，部分人少打 1 場）` : ""}`}</p>
     <div style="display:flex;gap:8px">
       ${m ? `<button type="button" data-act="mFormClose" style="flex:1">取消</button>` : ""}
@@ -1477,7 +1610,7 @@ function updateMatch() {
 
   // 保留正在輸入的比分與名字
   const typed = {};
-  box.querySelectorAll("input[type=number], #mExtra").forEach((i) => { typed[i.id] = i.value; });
+  box.querySelectorAll("input[type=number], #mExtra, #mPickQ").forEach((i) => { typed[i.id] = i.value; });
   const focusId = document.activeElement?.id;
 
   const head = `
@@ -1526,6 +1659,7 @@ function updateMatch() {
   box.innerHTML = head + body;
   for (const [id, v] of Object.entries(typed)) { const i = document.getElementById(id); if (i && v !== "") i.value = v; }
   if (focusId) document.getElementById(focusId)?.focus();
+  if (S.mPickOpen) refreshMatchPickList();
 }
 
 // 排名：只算已完成的場次；勝率 → 分差 → 總得分（與 LINE「發布結果」相同）
@@ -1587,11 +1721,12 @@ async function matchCall(op, data = {}) {
 async function submitMatchForm() {
   const ev = matchEvent();
   const f = S.mForm;
-  const players = [...f.checked].map((uid) => ({ uid })).concat(f.extras.map((name) => ({ name })));
+  const players = [...f.checked].map((uid) => ({ uid })).concat(f.members.map((m) => ({ uid: m.uid })), f.extras.map((name) => ({ name })));
   const op = ev.match ? (ev.match.status === "setup" ? "setup" : "update") : "setup";
   await matchCall(op, { format: f.format, courts: f.courts, perPlayer: f.perPlayer, players });
   S.mFormOpen = false;
   S.mForm = null;
+  S.mPickOpen = false;
   toast(op === "update" ? "已更新賽程" : "對戰表排好了，確認後按「開始比賽」");
 }
 
@@ -1646,8 +1781,19 @@ $app.addEventListener("click", async (e) => {
       break;
     }
     case "mDropExtra": e.preventDefault(); S.mForm.extras.splice(Number(el.dataset.i), 1); updateMatch(); break;
-    case "mFormOpen": S.mFormOpen = true; S.mForm = initMatchForm(matchEvent()); updateMatch(); break;
-    case "mFormClose": S.mFormOpen = false; S.mForm = null; updateMatch(); break;
+    case "mDropMember": e.preventDefault(); S.mForm.members.splice(Number(el.dataset.i), 1); updateMatch(); break;
+    case "mPickToggle":
+      S.mPickOpen = !S.mPickOpen;
+      if (S.mPickOpen) loadCands(matchEvent().id);
+      updateMatch();
+      if (S.mPickOpen) document.getElementById("mPickQ")?.focus();
+      break;
+    case "mPickMember":
+      S.mForm.members.push({ uid: el.dataset.uid, name: el.dataset.name });
+      updateMatch();
+      break;
+    case "mFormOpen": S.mFormOpen = true; S.mPickOpen = false; S.mForm = initMatchForm(matchEvent()); updateMatch(); break;
+    case "mFormClose": S.mFormOpen = false; S.mPickOpen = false; S.mForm = null; updateMatch(); break;
     case "mSubmit": await busy(submitMatchForm); break;
     case "mShuffle": await busy(async () => { await matchCall("shuffle"); toast("已重新排對戰表"); }); break;
     case "mStart":
@@ -1738,6 +1884,31 @@ $app.addEventListener("click", async (e) => {
       await busy(async () => { await call("adminDeleteEvent", { eventId: id }); toast("已刪除"); });
       break;
     case "addEntry": await addEntry(id, el); break;
+    case "pickAdd":
+      S.pick = { eventId: id, mode: "add" };
+      loadCands(id);
+      updateAdminEvents();
+      document.getElementById(`pickq-${id}`)?.focus();
+      break;
+    case "pickReplace":
+      S.pick = { eventId: id, mode: "replace", oldUid: el.dataset.uid, oldName: el.dataset.name };
+      loadCands(id);
+      updateAdminEvents();
+      document.getElementById(`pickq-${id}`)?.focus();
+      break;
+    case "pickClose": S.pick = null; updateAdminEvents(); break;
+    case "pickMember": {
+      const member = { uid: el.dataset.uid, name: el.dataset.name };
+      if (S.pick?.mode === "replace") await doReplace(id, member, "", el);
+      else await doAddMember(id, member, el);
+      break;
+    }
+    case "pickManual": {
+      const name = (document.getElementById(`pickq-${id}`)?.value || "").trim();
+      if (!name) { toast("請先在上面輸入名字"); return; }
+      await doReplace(id, null, name.slice(0, 30), el);
+      break;
+    }
     case "toggleLogs":
       if (S.entryLogs[id]) { delete S.entryLogs[id]; updateAdminEvents(); } else await loadLogs(id);
       break;

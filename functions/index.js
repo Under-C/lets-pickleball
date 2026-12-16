@@ -275,10 +275,11 @@ exports.adminSetEventStatus = onCall(async (req) => {
 exports.adminAddEntry = onCall(async (req) => {
   const { uid, user } = await requireEventAdmin(req, req.data.eventId);
   const name = cleanStr(req.data.name, 30);
-  if (!name) throw new HttpsError("invalid-argument", "請輸入名字");
+  const memberUid = cleanStr(req.data.memberUid, 80);
+  if (!name && !memberUid) throw new HttpsError("invalid-argument", "請輸入名字或選擇群組成員");
   try {
-    const r = await core.adminAddEntry({ eventId: String(req.data.eventId), name, by: uid, byName: user && user.displayName });
-    return { position: r.position };
+    const r = await core.adminAddEntry({ eventId: String(req.data.eventId), name, memberUid, by: uid, byName: user && user.displayName });
+    return { position: r.position, name: r.entry.name };
   } catch (e) {
     throw toHttpsError(e);
   }
@@ -295,6 +296,47 @@ exports.adminRemoveEntry = onCall(async (req) => {
   } catch (e) {
     throw toHttpsError(e);
   }
+});
+
+// 把報名名單上的某人換成群組成員（memberUid）或手動輸入的名字（name），位置不變；
+// 這場有比賽時，進行中與未開始的場次一併換人
+exports.adminReplaceEntry = onCall(async (req) => {
+  const { uid, user } = await requireEventAdmin(req, req.data.eventId);
+  const oldUid = cleanStr(req.data.uid, 80);
+  const memberUid = cleanStr(req.data.memberUid, 80);
+  const name = cleanStr(req.data.name, 30);
+  if (!oldUid) throw new HttpsError("invalid-argument", "缺少要替換的人");
+  if (!name && !memberUid) throw new HttpsError("invalid-argument", "請輸入名字或選擇群組成員");
+  try {
+    const r = await match.replaceEntry({
+      eventId: String(req.data.eventId), oldUid, newUid: memberUid, newName: name,
+      by: uid, byName: user && user.displayName,
+    });
+    return { name: r.entry.name, games: r.games, position: r.position };
+  } catch (e) {
+    throw toHttpsError(e);
+  }
+});
+
+// 能管理這場揪團的人：列出群組成員（沒被封鎖、有名字的），給報名名單與比賽名單挑人用
+exports.adminListEventCandidates = onCall({ secrets: [LINE_CHANNEL_ACCESS_TOKEN] }, async (req) => {
+  const { group } = await requireEventAdmin(req, req.data.eventId);
+  if (!group) return { members: [] };
+  const ids = [...new Set([...(group.members || []), ...(group.admins || [])])].filter((id) => core.isPickableMember(group, id));
+  const snaps = ids.length ? await db().getAll(...ids.map((id) => db().doc(`users/${id}`))) : [];
+  const users = snaps.map((s) => (s.exists ? s.data() : null));
+  // 還沒有名字的人：向 LINE 補查（每次最多 30 位）
+  const token = LINE_CHANNEL_ACCESS_TOKEN.value();
+  const missing = ids.map((id, i) => ({ id, i })).filter(({ i }) => !(users[i] && users[i].displayName)).slice(0, 30);
+  await Promise.all(missing.map(async ({ id, i }) => {
+    const name = await syncMemberProfile(group.id, group.type, id, token, users[i]);
+    if (name) users[i] = { ...(users[i] || {}), ...(await core.getUser(id)) };
+  }));
+  const members = ids
+    .map((id, i) => ({ uid: id, name: (users[i] && users[i].displayName) || "", pictureUrl: (users[i] && users[i].pictureUrl) || "" }))
+    .filter((m) => m.name)
+    .sort((a, b) => a.name.localeCompare(b.name, "zh-Hant"));
+  return { members };
 });
 
 // 報名異動紀錄（能管理這場揪團的人可以看），新的在前，最多 500 筆
