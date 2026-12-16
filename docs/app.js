@@ -38,6 +38,7 @@ const S = {
   homeTab: "list",       // 揪團頁分頁：list 近期揪團 / calendar 行事曆
   myTab: "joined",       // 我的頁分頁：joined 我的報名 / stats 我的戰績 / manage 我管理的揪團
   openEntries: new Set(),
+  entryLogs: {},         // 我管理的揪團：揪團 ID -> { loading, logs, err }（報名異動紀錄）
   userQ: "",
   usersUnsub: null,
   groups: [],            // 看得到的群組
@@ -839,6 +840,11 @@ function updateAdminEvents() {
           <input id="add-${e.id}" maxlength="30" placeholder="輸入名字新增報名者">
           <button class="small primary" data-act="addEntry" data-id="${e.id}" style="white-space:nowrap">＋ 新增</button>
         </div>
+        <div class="acts" style="margin-top:8px">
+          <button class="small" data-act="toggleLogs" data-id="${e.id}">${S.entryLogs[e.id] ? "收起異動紀錄" : "異動紀錄"}</button>
+          ${S.entryLogs[e.id] ? `<button class="small" data-act="reloadLogs" data-id="${e.id}">重新整理</button>` : ""}
+        </div>
+        ${S.entryLogs[e.id] ? logsHtml(e) : ""}
       </div>` : ""}
     </div>`;
   };
@@ -856,6 +862,63 @@ function updateAdminEvents() {
   if (focusId?.startsWith("add-")) document.getElementById(focusId)?.focus();
 }
 
+// ---------- 報名異動紀錄 ----------
+async function loadLogs(eventId) {
+  S.entryLogs[eventId] = { ...(S.entryLogs[eventId] || {}), loading: true, err: "" };
+  updateAdminEvents();
+  try {
+    const r = await call("adminListEventLogs", { eventId });
+    S.entryLogs[eventId] = { logs: r.logs || [] };
+  } catch (err) {
+    S.entryLogs[eventId] = { logs: [], err: err.message };
+  }
+  updateAdminEvents();
+}
+
+const posText = (p) => (p ? (p.type === "main" ? `正取第 ${p.n} 位` : `候補第 ${p.n} 位`) : "");
+
+function logText(x) {
+  const t = `「${esc(x.target?.name || "")}」`;
+  const by = esc(x.by?.name || "管理員");
+  const promoted = x.promoted ? `<br><span class="log-sub">→ ${esc(x.promoted.name)} 由候補遞補為正取</span>` : "";
+  switch (x.action) {
+    case "join": return `${t}報名，${posText(x.position)}`;
+    case "cancel": return `${t}取消報名（原${posText(x.position)}）${promoted}`;
+    case "add": return `${by} 新增${t}，${posText(x.position)}`;
+    case "remove": return `${by} 刪除${t}（原${posText(x.position)}）${promoted}`;
+    case "capacity": return `${by} 把人數上限從 ${x.from} 改為 ${x.to}`;
+    case "status": return `${by} ${x.to === "closed" ? "關閉報名" : "開放報名"}`;
+    default: return esc(x.action);
+  }
+}
+
+function logsHtml(e) {
+  const st = S.entryLogs[e.id];
+  if (st.loading && !st.logs) return `<div class="muted" style="padding:6px 0">讀取異動紀錄中…</div>`;
+  if (st.err) return `<div class="muted" style="padding:6px 0">⚠️ ${esc(st.err)}</div>`;
+  const logs = st.logs || [];
+  const src = { line: "LINE", web: "網站" };
+  const rows = logs.map((x) => ({ ts: x.ts, html: logText(x), tag: src[x.source] || "" }));
+  // 紀錄功能上線前就在名單裡的人：用名單上的報名時間補上
+  const logged = new Set(logs.filter((x) => x.action === "join" || x.action === "add").map((x) => x.target?.uid));
+  (e.entries || []).forEach((x, i) => {
+    if (logged.has(x.uid) || !x.at) return;
+    const who = x.manual ? `管理員新增「${esc(x.name)}」` : `「${esc(x.name)}」報名`;
+    rows.push({ ts: x.at, html: `${who}（目前${posText({ type: i < e.capacity ? "main" : "wait", n: i < e.capacity ? i + 1 : i - e.capacity + 1 })}）`, tag: "上線前", old: true });
+  });
+  rows.sort((a, b) => b.ts - a.ts);
+  const list = rows.map((r) => `
+    <div class="log${r.old ? " old" : ""}">
+      <span class="log-time">${fmtDate(r.ts)} ${fmtTime(r.ts)}</span>
+      <span class="log-text">${r.html}</span>
+      ${r.tag ? `<span class="log-tag">${r.tag}</span>` : ""}
+    </div>`).join("");
+  return `<div class="logs">
+    ${list || `<div class="muted" style="padding:6px 0">還沒有異動紀錄</div>`}
+    <div class="muted" style="margin-top:6px">紀錄功能上線前的取消、刪除無法查到；標示「上線前」的是依目前名單推算的報名時間。</div>
+  </div>`;
+}
+
 async function addEntry(eventId, btn) {
   const input = document.getElementById(`add-${eventId}`);
   const name = input.value.trim();
@@ -864,6 +927,7 @@ async function addEntry(eventId, btn) {
   try {
     const r = await call("adminAddEntry", { eventId, name });
     input.value = "";
+    if (S.entryLogs[eventId]) loadLogs(eventId);
     toast(r.position.type === "main" ? `已新增「${name}」，正取第 ${r.position.n} 位` : `已新增「${name}」，候補第 ${r.position.n} 位`);
   } catch (err) {
     toast(`⚠️ ${err.message}`);
@@ -1674,6 +1738,10 @@ $app.addEventListener("click", async (e) => {
       await busy(async () => { await call("adminDeleteEvent", { eventId: id }); toast("已刪除"); });
       break;
     case "addEntry": await addEntry(id, el); break;
+    case "toggleLogs":
+      if (S.entryLogs[id]) { delete S.entryLogs[id]; updateAdminEvents(); } else await loadLogs(id);
+      break;
+    case "reloadLogs": await loadLogs(id); break;
     case "toggleStatus": {
       const next = ev?.status === "open" ? "closed" : "open";
       if (next === "closed" && !confirm("關閉報名後，一般用戶無法自行報名，只有管理員可以新增人員。確定關閉嗎？")) return;
@@ -1688,6 +1756,7 @@ $app.addEventListener("click", async (e) => {
       await busy(async () => {
         const r = await call("adminRemoveEntry", { eventId: id, uid: el.dataset.uid });
         toast(r.promoted ? `已移除，${r.promoted} 遞補為正取` : "已移除");
+        if (S.entryLogs[id]) loadLogs(id);
       });
       break;
     case "selGroup": S.selGroup = el.dataset.gid; render(); break;

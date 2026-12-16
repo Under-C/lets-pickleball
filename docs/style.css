@@ -295,3 +295,11 @@ button.match-btn.live { background: #FFF3E3; border-color: #FFAE5C; }
 .trace .upload input { display: none; }
 .trace canvas { width: 100%; height: auto; border-radius: 10px; border: 1px solid var(--line); background: #808080; }
 .trace input[type=range] { width: 100%; }
+
+/* 報名異動紀錄 */
+.logs { margin-top: 6px; border-top: 1px solid var(--line); }
+.log { display: grid; grid-template-columns: auto 1fr auto; gap: 8px; align-items: start; font-size: 13px; padding: 6px 0; border-bottom: 1px dashed var(--line); }
+.log-time { color: var(--muted); white-space: nowrap; }
+.log-sub { color: #F28A2E; }
+.log-tag { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 8px; padding: 0 6px; white-space: nowrap; }
+.log.old .log-text { color: var(--muted); }

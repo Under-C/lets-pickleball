@@ -227,8 +227,18 @@ exports.adminSaveEvent = onCall(async (req) => {
 
   if (d.id) {
     // 編輯時也要能管理這場揪團
-    const { ref } = await requireEventAdmin(req, d.id);
-    await ref.update(data);
+    const { ref, ev: old, user } = await requireEventAdmin(req, d.id);
+    const batch = db().batch();
+    batch.update(ref, data);
+    const by = core.who(uid, user && user.displayName);
+    // 人數上限變更會讓正取／候補移動；開放／關閉報名也記錄
+    if (old.capacity !== capacity) {
+      batch.set(ref.collection("logs").doc(), { action: "capacity", from: old.capacity, to: capacity, by, source: "web", ts: Date.now(), at: FieldValue.serverTimestamp() });
+    }
+    if ((old.status || "open") !== data.status) {
+      batch.set(ref.collection("logs").doc(), { action: "status", to: data.status, by, source: "web", ts: Date.now(), at: FieldValue.serverTimestamp() });
+    }
+    await batch.commit();
     return { id: ref.id };
   }
   const ref = await db().collection("events").add({
@@ -243,23 +253,31 @@ exports.adminSaveEvent = onCall(async (req) => {
 
 exports.adminDeleteEvent = onCall(async (req) => {
   const { ref } = await requireEventAdmin(req, req.data.eventId);
-  await ref.delete();
+  await db().recursiveDelete(ref); // 連同異動紀錄（logs 子集合）一起刪除
   return { ok: true };
 });
 
 exports.adminSetEventStatus = onCall(async (req) => {
-  const { ref } = await requireEventAdmin(req, req.data.eventId);
+  const { ref, ev, uid, user } = await requireEventAdmin(req, req.data.eventId);
   const status = req.data.status === "closed" ? "closed" : "open";
-  await ref.update({ status, updatedAt: FieldValue.serverTimestamp() });
+  const batch = db().batch();
+  batch.update(ref, { status, updatedAt: FieldValue.serverTimestamp() });
+  if ((ev.status || "open") !== status) {
+    batch.set(ref.collection("logs").doc(), {
+      action: "status", to: status, by: core.who(uid, user && user.displayName), source: "web",
+      ts: Date.now(), at: FieldValue.serverTimestamp(),
+    });
+  }
+  await batch.commit();
   return { status };
 });
 
 exports.adminAddEntry = onCall(async (req) => {
-  const { uid } = await requireEventAdmin(req, req.data.eventId);
+  const { uid, user } = await requireEventAdmin(req, req.data.eventId);
   const name = cleanStr(req.data.name, 30);
   if (!name) throw new HttpsError("invalid-argument", "請輸入名字");
   try {
-    const r = await core.adminAddEntry({ eventId: String(req.data.eventId), name, by: uid });
+    const r = await core.adminAddEntry({ eventId: String(req.data.eventId), name, by: uid, byName: user && user.displayName });
     return { position: r.position };
   } catch (e) {
     throw toHttpsError(e);
@@ -267,13 +285,28 @@ exports.adminAddEntry = onCall(async (req) => {
 });
 
 exports.adminRemoveEntry = onCall(async (req) => {
-  await requireEventAdmin(req, req.data.eventId);
+  const { uid, user } = await requireEventAdmin(req, req.data.eventId);
   try {
-    const r = await core.cancelEvent({ eventId: String(req.data.eventId), uid: String(req.data.uid), force: true });
+    const r = await core.cancelEvent({
+      eventId: String(req.data.eventId), uid: String(req.data.uid), force: true,
+      by: uid, byName: user && user.displayName,
+    });
     return { promoted: r.promoted ? r.promoted.name : null };
   } catch (e) {
     throw toHttpsError(e);
   }
+});
+
+// 報名異動紀錄（能管理這場揪團的人可以看），新的在前，最多 500 筆
+exports.adminListEventLogs = onCall(async (req) => {
+  const { ref } = await requireEventAdmin(req, req.data.eventId);
+  const snap = await ref.collection("logs").orderBy("ts", "desc").limit(500).get();
+  const logs = snap.docs.map((d) => {
+    const x = d.data();
+    delete x.at;
+    return { id: d.id, ...x };
+  });
+  return { logs };
 });
 
 // ---------- 比賽模式 ----------
@@ -391,10 +424,9 @@ exports.adminDeleteGroup = onCall(async (req) => {
   if (!snap.exists) throw new HttpsError("not-found", "找不到這個群組");
   if (snap.data().active !== false) throw new HttpsError("failed-precondition", "Bot 還在這個群組裡，請先把 Bot 移出群組再刪除");
   const evs = await db().collection("events").where("groupId", "==", gid).get();
-  const writer = db().bulkWriter();
-  evs.docs.forEach((d) => writer.delete(d.ref));
-  writer.delete(ref);
-  await writer.close();
+  // 揪團連同異動紀錄（logs 子集合）一起刪除
+  for (const d of evs.docs) await db().recursiveDelete(d.ref);
+  await ref.delete();
   return { deletedEvents: evs.size };
 });
 
@@ -609,7 +641,7 @@ async function handleLineEvent(ev) {
       let text;
       let result;
       if (action === "cjoin") {
-        result = await core.joinEvent({ eventId, uid: userId, name });
+        result = await core.joinEvent({ eventId, uid: userId, name, source: "line" });
         const pos = result.position;
         if (result.result === "already") {
           text = pos.type === "main" ? `${name} 已經報名過囉（正取第 ${pos.n} 位）` : `${name} 已經在候補名單囉（候補第 ${pos.n} 位）`;
@@ -619,7 +651,7 @@ async function handleLineEvent(ev) {
           text = `⏳ ${name} 已登記候補第 ${pos.n} 位，有人取消時會自動遞補`;
         }
       } else {
-        result = await core.cancelEvent({ eventId, uid: userId });
+        result = await core.cancelEvent({ eventId, uid: userId, source: "line" });
         text = `👋 ${name} 已取消報名`;
         if (result.promoted) text += `\n🎉 ${result.promoted.name} 由候補遞補為正取！`;
       }

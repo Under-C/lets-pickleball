@@ -163,6 +163,17 @@ async function removeMember(gid, uid) {
   await db().doc(`groups/${gid}`).update({ members: FieldValue.arrayRemove(uid) }).catch(() => {});
 }
 
+// ---------- 報名異動紀錄 ----------
+// 存在 events/{id}/logs，和名單變更在同一個 transaction 寫入，只由後端存取
+// action：join 報名、cancel 本人取消、add 管理員新增、remove 管理員刪除、capacity 改人數上限、status 開放/關閉報名
+// source：web 網站、line LINE
+const who = (uid, name) => ({ uid: uid || "", name: name || "" });
+
+function logEntryChange(tx, evRef, log) {
+  const ref = evRef.collection("logs").doc();
+  tx.set(ref, { ...log, ts: Date.now(), at: FieldValue.serverTimestamp() });
+}
+
 // ---------- 報名 / 取消 ----------
 
 /**
@@ -193,7 +204,7 @@ function cancelBlocker(ev, uid) {
   return null;
 }
 
-async function joinEvent({ eventId, uid, name }) {
+async function joinEvent({ eventId, uid, name, source = "web" }) {
   const userRef = db().doc(`users/${uid}`);
   const evRef = db().doc(`events/${eventId}`);
   return db().runTransaction(async (tx) => {
@@ -217,9 +228,11 @@ async function joinEvent({ eventId, uid, name }) {
       memberIds: FieldValue.arrayUnion(uid),
       updatedAt: FieldValue.serverTimestamp(),
     });
+    const position = positionOf(entries.length - 1, ev.capacity);
+    logEntryChange(tx, evRef, { action: "join", target: who(uid, name || "LINE 用戶"), by: who(uid, name || "LINE 用戶"), position, source });
     return {
       result: "joined",
-      position: positionOf(entries.length - 1, ev.capacity),
+      position,
       ev: { ...ev, id: eventId, entries },
     };
   });
@@ -227,9 +240,10 @@ async function joinEvent({ eventId, uid, name }) {
 
 /**
  * 取消報名。force = true 時（管理員移除）不檢查取消時限與開始時間。
+ * by / byName：實際操作的人（管理員移除時是管理員，否則是本人）。
  * 正取取消後，候補第一位會自動遞補。
  */
-async function cancelEvent({ eventId, uid, force = false }) {
+async function cancelEvent({ eventId, uid, force = false, by, byName, source = "web" }) {
   const evRef = db().doc(`events/${eventId}`);
   return db().runTransaction(async (tx) => {
     const eSnap = await tx.get(evRef);
@@ -253,6 +267,16 @@ async function cancelEvent({ eventId, uid, force = false }) {
       memberIds: FieldValue.arrayRemove(uid),
       updatedAt: FieldValue.serverTimestamp(),
     });
+    const log = {
+      action: force ? "remove" : "cancel",
+      target: who(removed.uid, removed.name),
+      by: force ? who(by, byName) : who(uid, removed.name),
+      position: positionOf(idx, ev.capacity),
+      source,
+    };
+    if (removed.manual) log.manual = true;
+    if (promoted) log.promoted = who(promoted.uid, promoted.name);
+    logEntryChange(tx, evRef, log);
     return { result: "cancelled", removed, promoted, wasMain, ev: { ...ev, id: eventId, entries } };
   });
 }
@@ -261,7 +285,7 @@ async function cancelEvent({ eventId, uid, force = false }) {
  * 管理員手動新增報名者（只需名字，佔一個名額）。
  * 不受「關閉報名」與開始時間限制。
  */
-async function adminAddEntry({ eventId, name, by }) {
+async function adminAddEntry({ eventId, name, by, byName, source = "web" }) {
   const evRef = db().doc(`events/${eventId}`);
   return db().runTransaction(async (tx) => {
     const eSnap = await tx.get(evRef);
@@ -271,7 +295,9 @@ async function adminAddEntry({ eventId, name, by }) {
     const uid = `manual_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
     entries.push({ uid, name, at: Date.now(), manual: true, addedBy: by });
     tx.update(evRef, { entries, updatedAt: FieldValue.serverTimestamp() });
-    return { position: positionOf(entries.length - 1, ev.capacity), ev: { ...ev, id: eventId, entries } };
+    const position = positionOf(entries.length - 1, ev.capacity);
+    logEntryChange(tx, evRef, { action: "add", target: who(uid, name), by: who(by, byName), position, manual: true, source });
+    return { position, ev: { ...ev, id: eventId, entries } };
   });
 }
 
@@ -297,5 +323,6 @@ module.exports = {
   AppError, DAY_MS, splitEntries, positionOf,
   upsertUser, getUser, isSuper,
   getGroup, isGroupAdmin, isGroupMember, permsOf, canManageEvent, PERM_FIELDS, registerGroup, ensureMember, removeMember, groupsOfUser,
+  logEntryChange, who,
   joinBlocker, cancelBlocker, joinEvent, cancelEvent, adminAddEntry, upcomingEvents,
 };
