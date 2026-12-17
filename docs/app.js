@@ -786,7 +786,7 @@ const SHELL = {
       </div>
       <div class="panel">
         <b class="row">${ic("people")}排名與戰績</b>
-        <p><b>排名</b>：比賽頁會即時顯示目前排名，依序比較 <b>平均分差（每場平均贏幾分）→ 勝率 → 總得分</b>，三項都一樣就同名次。只計算已確認比分的場次，作廢和沒打的不算。</p>
+        <p><b>排名</b>：比賽頁會即時顯示目前排名，依序比較 <b>勝率 → 平均分差（每場平均贏幾分）→ 總得分</b>，三項都一樣就同名次。只計算已確認比分的場次，作廢和沒打的不算。</p>
         <p><b>最低場數</b>：至少要打到當天打最多的人的一半場數（例如最多的人打 6 場，就要打滿 3 場），才列入排名。場數不足的人（例如中途加入、臨時替補）一樣會顯示戰績，但沒有名次。</p>
         <p><b>我的戰績</b>：「我的」→「我的戰績」，依群組分開統計勝率、勝負、平均分差，以及每次比賽的名次（會跟著上方群組選單）。點一次比賽可以看當天完整結果。</p>
         <p class="muted">手動加入的名字（沒有 LINE 帳號）可以參加比賽、出現在當天排名，但不會有個人戰績。</p>
@@ -1782,7 +1782,7 @@ function updateMatch() {
 
 // 排名（2026-12-17 改版，與 LINE「發布結果」相同，見 functions/src/match.js standings）：
 //  只算已完成的場次；至少要打到「當天打最多場的人」的一半場數（無條件進位）才列入排名；
-//  排序：平均分差（分差 ÷ 場數）→ 勝率 → 總得分
+//  排序：勝率 → 平均分差（分差 ÷ 場數）→ 總得分
 function standings(m) {
   const rows = new Map((m.players || []).map((p) => [p.uid, { uid: p.uid, name: p.name, manual: !!p.manual, out: !!p.out, played: 0, w: 0, l: 0, pf: 0, pa: 0 }]));
   for (const g of m.games || []) {
@@ -1805,7 +1805,7 @@ function standings(m) {
     r.avg = r.diff / r.played;
     r.ranked = r.played >= minGames;
   }
-  list.sort((x, y) => (y.ranked - x.ranked) || y.avg - x.avg || y.rate - x.rate || y.pf - x.pf || y.played - x.played);
+  list.sort((x, y) => (y.ranked - x.ranked) || y.rate - x.rate || y.avg - x.avg || y.pf - x.pf || y.played - x.played);
   let prev = null;
   list.forEach((r, i) => {
     if (!r.ranked) { r.rank = null; return; }
@@ -1826,13 +1826,13 @@ function standingsHtml(m) {
   const ranked = rows.filter((r) => r.ranked);
   const unranked = rows.filter((r) => !r.ranked);
   const row = (r) => `<div class="st-row ${r.uid === S.uid ? "me" : ""} ${r.rank && r.rank <= 3 ? "top" : ""} ${r.ranked ? "" : "unranked"}">
-      <span>${r.ranked ? MEDAL[r.rank] || r.rank : "—"}</span><span class="nm">${esc(r.name)}</span><span>${r.w}-${r.l}</span><span class="${r.avg > 0.04 ? "pos" : r.avg < -0.04 ? "neg" : ""}">${signedAvg(r.avg)}</span><span>${Math.round(r.rate * 100)}%</span><span>${r.pf}</span></div>`;
+      <span>${r.ranked ? MEDAL[r.rank] || r.rank : "—"}</span><span class="nm">${esc(r.name)}</span><span>${r.w}-${r.l}</span><span>${Math.round(r.rate * 100)}%</span><span class="${r.avg > 0.04 ? "pos" : r.avg < -0.04 ? "neg" : ""}">${signedAvg(r.avg)}</span><span>${r.pf}</span></div>`;
   return `<div class="panel stand">
     <b class="mtitle">${ic("people")}${m.status === "ended" ? "最終排名" : "目前排名"}</b>
-    <div class="st-row st-head"><span>名次</span><span>球員</span><span>勝-負</span><span>均差</span><span>勝率</span><span>得分</span></div>
+    <div class="st-row st-head"><span>名次</span><span>球員</span><span>勝-負</span><span>勝率</span><span>均差</span><span>得分</span></div>
     ${ranked.map(row).join("")}
     ${unranked.length ? `<div class="st-sub">場數不足（少於 ${rows.minGames} 場），不列入排名</div>${unranked.map(row).join("")}` : ""}
-    <p class="muted" style="margin:6px 0 0">排名依序比較：平均分差（每場平均贏幾分）→ 勝率 → 總得分。至少要打到當天最多場數的一半（${rows.minGames} 場）才列入排名。</p>
+    <p class="muted" style="margin:6px 0 0">排名依序比較：勝率 → 平均分差（每場平均贏幾分）→ 總得分。至少要打到當天最多場數的一半（${rows.minGames} 場）才列入排名。</p>
   </div>`;
 }
 

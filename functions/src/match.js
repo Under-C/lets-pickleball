@@ -473,7 +473,7 @@ async function replaceEntry({ eventId, oldUid, newUid, newName, by, byName }) {
 // 排名規則（2026-12-17 改版）：
 //  1. 只算已完成（done）的場次；作廢、未打的不算
 //  2. 至少要打到「當天打最多場的人」的一半場數（無條件進位）才列入排名；不足的人顯示戰績但沒有名次
-//  3. 排序：平均分差（分差 ÷ 場數）→ 勝率 → 總得分；三項都一樣就同名次
+//  3. 排序：勝率 → 平均分差（分差 ÷ 場數）→ 總得分；三項都一樣就同名次（2026-12-17 由「平均分差優先」改回「勝率優先」）
 function standings(match) {
   const rows = new Map((match.players || []).map((p) => [p.uid, { uid: p.uid, name: p.name, manual: !!p.manual, out: !!p.out, played: 0, w: 0, l: 0, pf: 0, pa: 0 }]));
   for (const g of match.games || []) {
@@ -498,7 +498,7 @@ function standings(match) {
     r.avg = r.diff / r.played;
     r.ranked = r.played >= minGames;
   }
-  list.sort((x, y) => (y.ranked - x.ranked) || y.avg - x.avg || y.rate - x.rate || y.pf - x.pf || y.played - x.played);
+  list.sort((x, y) => (y.ranked - x.ranked) || y.rate - x.rate || y.avg - x.avg || y.pf - x.pf || y.played - x.played);
   let prev = null;
   list.forEach((r, i) => {
     if (!r.ranked) { r.rank = null; return; }

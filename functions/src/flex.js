@@ -435,7 +435,7 @@ function summaryBubble(ev, m, rows, liffId, iconUrl) {
     size: "mega",
     header: resultHeader("球敘總結", `${ev.title || "匹克球揪團"}｜${FORMAT_NAME[m.format]}｜${rows.length} 人｜${done} 場`, iconUrl),
     body: { type: "box", layout: "vertical", spacing: "none", contents: [head, { type: "separator", color: NAVY, margin: "sm" }, ...(body.length ? body : [text("沒有完成的場次", { size: "md", color: GRAY })]),
-      text(`排名：平均分差（每場平均贏幾分）→ 勝率 → 總得分；至少要打 ${rows.minGames} 場（當天最多場數的一半）`, { size: "xs", color: GRAY, margin: "lg", wrap: true })] },
+      text(`排名：勝率 → 平均分差（每場平均贏幾分）→ 總得分；至少要打 ${rows.minGames} 場（當天最多場數的一半）`, { size: "xs", color: GRAY, margin: "lg", wrap: true })] },
     footer: resultFooter(liffId, ev.id),
   };
 }
