@@ -2,7 +2,7 @@ import { firebaseConfig, LIFF_ID, REGION } from "./config.js";
 import { initializeApp } from "https://www.gstatic.com/firebasejs/12.18.0/firebase-app.js";
 import { getAuth, onAuthStateChanged, signInWithCustomToken, signOut } from "https://www.gstatic.com/firebasejs/12.18.0/firebase-auth.js";
 import {
-  getFirestore, collection, doc, query, where, orderBy, limit, onSnapshot, getDocs, Timestamp,
+  getFirestore, collection, doc, query, where, orderBy, limit, onSnapshot, getDocs, getDoc, Timestamp,
 } from "https://www.gstatic.com/firebasejs/12.18.0/firebase-firestore.js";
 import { getFunctions, httpsCallable } from "https://www.gstatic.com/firebasejs/12.18.0/firebase-functions.js";
 
@@ -10,7 +10,12 @@ const fbApp = initializeApp(firebaseConfig);
 const auth = getAuth(fbApp);
 const db = getFirestore(fbApp);
 const fns = getFunctions(fbApp, REGION);
-const call = (name, data) => httpsCallable(fns, name)(data).then((r) => r.data);
+const call = (name, data) => httpsCallable(fns, name)(data).then((r) => {
+  // 過去的揪團（14 天以前）不即時同步，修改後重新讀一次
+  const id = data && (data.eventId || data.id);
+  if (id && typeof refreshPastEvent === "function") refreshPastEvent(String(id));
+  return r.data;
+});
 
 const DAY = 24 * 60 * 60 * 1000;
 const WD = ["日", "一", "二", "三", "四", "五", "六"];
@@ -48,7 +53,12 @@ const S = {
   selGroup: (() => { try { return localStorage.getItem("selGroup") || ""; } catch { return ""; } })(), // 目前選擇的群組
   dataMode: "",          // super = 讀全部；member = 只讀自己的群組
   unsubs: [],            // 資料監聽（切換模式時取消）
-  eventsByGroup: {},     // 一般成員：每個群組各自的揪團
+  eventsByGroup: {},     // 一般成員：每個群組各自的揪團（即時同步，只有近期）
+  liveAll: [],           // 總管理員：近期揪團（即時同步）
+  pastEvents: {},        // 14～120 天前的揪團：群組 ID（總管理員用 "__all"）→ 陣列或 "loading"，需要時才讀一次
+  extraEvents: {},       // 單獨讀進來的揪團（例如從戰績點開很久以前的比賽）
+  usersSub: false,
+  showMyPast: false,     // 我的報名：是否已展開 14 天以前的「過去的揪團」       // 總管理員：是否已開始讀取全部用戶（只在管理頁需要時）
   eventUnsubs: {},
   memberGroup: "",       // 群組成員管理：目前選的群組
   showInactive: false,   // 群組成員管理：是否顯示 Bot 已離開的群組
@@ -262,6 +272,10 @@ const toEvent = (d) => {
   const x = d.data();
   return { id: d.id, ...x, start: x.startAt.toMillis(), end: x.endAt.toMillis() };
 };
+// 讀取量優化（2026-12-17）：開站只即時同步「還沒開打」和「最近 14 天」的揪團；
+// 14～120 天前的揪團在看「過去的揪團」、行事曆、已結束、戰績、比賽頁時才讀一次（不即時同步）
+const LIVE_DAYS = 14;
+const liveTs = () => Timestamp.fromMillis(Date.now() - LIVE_DAYS * DAY);
 const sinceTs = () => Timestamp.fromMillis(Date.now() - 120 * DAY);
 
 // 依身分載入資料：總管理員讀全部；一般成員只讀自己所在群組
@@ -271,9 +285,12 @@ function setupData() {
   S.dataMode = mode;
   S.unsubs.forEach((u) => u());
   S.unsubs = [];
+  S.usersSub = false;
   Object.values(S.eventUnsubs).forEach((u) => u());
   S.eventUnsubs = {};
   S.eventsByGroup = {};
+  S.liveAll = [];
+  S.pastEvents = {};
   S.events = [];
   const onErr = (err) => toast(`讀取資料失敗：${err.message}`);
 
@@ -285,12 +302,9 @@ function setupData() {
       render();
     }, onErr));
     S.unsubs.push(onSnapshot(
-      query(collection(db, "events"), where("startAt", ">=", sinceTs()), orderBy("startAt"), limit(1000)),
-      (snap) => { S.events = snap.docs.map(toEvent); render(); }, onErr));
-    S.unsubs.push(onSnapshot(collection(db, "users"), (snap) => {
-      S.users = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-      render();
-    }, onErr));
+      query(collection(db, "events"), where("startAt", ">=", liveTs()), orderBy("startAt"), limit(1000)),
+      (snap) => { S.liveAll = snap.docs.map(toEvent); mergeEvents(); }, onErr));
+    // 全部用戶名單只有「管理 → 總管理員／截圖查詢」用得到，打開那兩頁時才讀（ensureUsers）
     return;
   }
 
@@ -305,22 +319,114 @@ function setupData() {
       for (const gid of ids) {
         if (S.eventUnsubs[gid]) continue;
         S.eventUnsubs[gid] = onSnapshot(
-          query(collection(db, "events"), where("groupId", "==", gid), where("startAt", ">=", sinceTs()), orderBy("startAt"), limit(300)),
+          query(collection(db, "events"), where("groupId", "==", gid), where("startAt", ">=", liveTs()), orderBy("startAt"), limit(300)),
           (s) => { S.eventsByGroup[gid] = s.docs.map(toEvent); mergeEvents(); },
           onErr);
       }
       for (const gid of Object.keys(S.eventUnsubs)) {
-        if (!ids.has(gid)) { S.eventUnsubs[gid](); delete S.eventUnsubs[gid]; delete S.eventsByGroup[gid]; }
+        if (!ids.has(gid)) { S.eventUnsubs[gid](); delete S.eventUnsubs[gid]; delete S.eventsByGroup[gid]; delete S.pastEvents[gid]; }
       }
+      if (needsPast()) ensurePast(); // 新加入的群組也補讀過去的揪團
       if (S.selGroup && S.selGroup !== "all" && !ids.has(S.selGroup)) S.selGroup = "";
       mergeEvents();
       renderMe();
     }, onErr));
 }
 
+// 合併：即時同步的近期揪團優先，再加上需要時才讀的過去揪團
 function mergeEvents() {
-  S.events = Object.values(S.eventsByGroup).flat().sort((a, b) => a.start - b.start);
+  const byId = new Map();
+  const add = (list) => { for (const e of list) if (!byId.has(e.id)) byId.set(e.id, e); };
+  add(S.dataMode === "super" ? S.liveAll : Object.values(S.eventsByGroup).flat());
+  for (const v of Object.values(S.pastEvents)) if (Array.isArray(v)) add(v);
+  add(Object.values(S.extraEvents));
+  S.events = [...byId.values()].sort((a, b) => a.start - b.start);
   render();
+}
+
+// ---------- 需要時才讀的資料 ----------
+// 哪些畫面需要 14 天以前的揪團
+function needsPast() {
+  if (!S.loggedIn || !S.me) return false;
+  if (S.view === "my") {
+    if (S.myTab === "stats") return true;                                   // 戰績
+    if (S.myTab === "manage") return S.manageSub === "past";                // 已結束
+    return S.showMyPast;                                                    // 按了「顯示更早的揪團」
+  }
+  if (S.view === "home" && S.homeTab === "calendar") return true;   // 行事曆往前翻
+  if (S.view === "match") return true;                              // 很久以前的比賽
+  return false;
+}
+const pastLoading = () => Object.values(S.pastEvents).some((v) => v === "loading");
+const pastLoaded = () => Object.keys(S.pastEvents).length > 0 && !pastLoading();
+
+// 讀 14～120 天前的揪團（每個群組讀一次，之後這次開站都記得）
+function ensurePast() {
+  const keys = S.dataMode === "super" ? ["__all"] : S.groups.map((g) => g.id);
+  for (const k of keys) {
+    if (S.pastEvents[k]) continue;
+    S.pastEvents[k] = "loading";
+    const cond = k === "__all" ? [] : [where("groupId", "==", k)];
+    getDocs(query(collection(db, "events"), ...cond, where("startAt", ">=", sinceTs()), where("startAt", "<", liveTs()), orderBy("startAt"), limit(1000)))
+      .then((snap) => { S.pastEvents[k] = snap.docs.map(toEvent); })
+      .catch((err) => { console.warn("load past events", k, err); S.pastEvents[k] = []; })
+      .finally(mergeEvents);
+  }
+}
+
+// 單獨讀一場揪團（比賽頁找不到時，例如很久以前的比賽）
+async function ensureEvent(id) {
+  if (!id || S.extraEvents[id] !== undefined || S.events.some((e) => e.id === id)) return;
+  S.extraEvents[id] = null;
+  try {
+    const snap = await getDoc(doc(db, "events", id));
+    if (snap.exists()) S.extraEvents[id] = toEvent(snap); else delete S.extraEvents[id];
+  } catch (err) {
+    console.warn("load event", id, err);
+    delete S.extraEvents[id];
+  }
+  mergeEvents();
+}
+
+// 過去的揪團不即時同步：管理者修改它之後，重新讀那一場
+function isLiveEvent(id) {
+  const live = S.dataMode === "super" ? S.liveAll : Object.values(S.eventsByGroup).flat();
+  return live.some((e) => e.id === id);
+}
+async function refreshPastEvent(id) {
+  if (!id || isLiveEvent(id)) return;
+  const inCache = Object.values(S.pastEvents).some((v) => Array.isArray(v) && v.some((e) => e.id === id))
+    || Object.values(S.oldEvents).some((v) => Array.isArray(v) && v.some((e) => e.id === id))
+    || S.extraEvents[id];
+  if (!inCache) return;
+  let fresh = null;
+  try {
+    const snap = await getDoc(doc(db, "events", id));
+    fresh = snap.exists() ? toEvent(snap) : null;
+  } catch (err) { console.warn("refresh event", id, err); return; }
+  const swap = (list) => {
+    if (!Array.isArray(list)) return list;
+    const i = list.findIndex((e) => e.id === id);
+    if (i < 0) return list;
+    const out = list.slice();
+    if (fresh) out[i] = fresh; else out.splice(i, 1);
+    return out;
+  };
+  for (const k of Object.keys(S.pastEvents)) S.pastEvents[k] = swap(S.pastEvents[k]);
+  for (const k of Object.keys(S.oldEvents)) S.oldEvents[k] = swap(S.oldEvents[k]);
+  if (S.extraEvents[id]) { if (fresh) S.extraEvents[id] = fresh; else delete S.extraEvents[id]; }
+  mergeEvents();
+}
+
+// 總管理員的全部用戶名單：打開「管理 → 總管理員／截圖查詢」時才開始讀
+function ensureUsers() {
+  if (S.usersSub || !isSuper()) return;
+  S.usersSub = true;
+  S.unsubs.push(onSnapshot(collection(db, "users"), (snap) => {
+    S.users = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    S.usersLoaded = true;
+    render();
+  }, (err) => toast(`讀取用戶失敗：${err.message}`)));
 }
 
 async function firebaseLogin() {
@@ -398,6 +504,10 @@ function renderMe() {
 // ---------- 畫面 ----------
 function render() {
   if (S.view === "admin" && S.loggedIn && S.me && S.groupsLoaded && !isAdmin()) S.view = "home";
+  // 需要時才讀的資料
+  if (S.groupsLoaded && needsPast()) ensurePast();
+  if (S.view === "match" && S.groupsLoaded && !pastLoading()) ensureEvent(S.matchId);
+  if (S.view === "admin" && (S.adminTab === "users" || S.adminTab === "trace")) ensureUsers();
   const navView = S.view === "match" ? S.matchFrom || "my" : S.view; // 比賽頁沿用來源頁的底部選單
   document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("active", a.dataset.view === navView));
   renderGroupSel();
@@ -676,8 +786,9 @@ const SHELL = {
       </div>
       <div class="panel">
         <b class="row">${ic("people")}排名與戰績</b>
-        <p><b>排名</b>：比賽頁會即時顯示目前排名，依序比較 <b>勝率 → 分差 → 總得分</b>，三項都一樣就同名次。只計算已確認比分的場次，作廢和沒打的不算。</p>
-        <p><b>我的戰績</b>：「我的」→「我的戰績」，依群組分開統計勝率、勝負、分差，以及每次比賽的名次（會跟著上方群組選單）。點一次比賽可以看當天完整結果。</p>
+        <p><b>排名</b>：比賽頁會即時顯示目前排名，依序比較 <b>平均分差（每場平均贏幾分）→ 勝率 → 總得分</b>，三項都一樣就同名次。只計算已確認比分的場次，作廢和沒打的不算。</p>
+        <p><b>最低場數</b>：至少要打到當天打最多的人的一半場數（例如最多的人打 6 場，就要打滿 3 場），才列入排名。場數不足的人（例如中途加入、臨時替補）一樣會顯示戰績，但沒有名次。</p>
+        <p><b>我的戰績</b>：「我的」→「我的戰績」，依群組分開統計勝率、勝負、平均分差，以及每次比賽的名次（會跟著上方群組選單）。點一次比賽可以看當天完整結果。</p>
         <p class="muted">手動加入的名字（沒有 LINE 帳號）可以參加比賽、出現在當天排名，但不會有個人戰績。</p>
       </div>
       <div class="panel">
@@ -748,7 +859,11 @@ const UPDATE = {
           const p = myPos(e);
           return `<div class="item"><div class="top"><b>${esc(e.title || "匹克球揪團")}</b><span class="muted">${p?.type === "main" ? "正取" : "候補"}</span></div><div class="muted">${fmtRange(e.start, e.end)}｜${esc(e.location)}</div></div>`;
         }).join("")
-      : `<div class="empty">沒有紀錄</div>`;
+      : `<div class="empty">${pastLoading() ? "讀取中…" : pastLoaded() ? "沒有紀錄" : "最近 14 天沒有紀錄"}</div>`;
+    // 14 天以前的紀錄：按了才讀，省讀取量
+    if (!pastLoaded() && !pastLoading()) {
+      document.getElementById("myPast").insertAdjacentHTML("beforeend", `<button class="small" data-act="showMyPast" style="width:100%;margin-top:8px">顯示更早的揪團（近 120 天）</button>`);
+    }
   },
   help() {},
   match() { updateMatch(); },
@@ -861,9 +976,10 @@ function updateAdminEvents() {
   const focusId = document.activeElement?.id;
 
   document.getElementById("upList").innerHTML = up.length ? up.map(item).join("") : `<div class="empty">沒有即將到來的揪團</div>`;
-  document.getElementById("pastList").innerHTML = past.length ? past.map(item).join("") : `<div class="empty">沒有紀錄</div>`;
+  document.getElementById("pastList").innerHTML = past.length ? past.map(item).join("") + (pastLoading() ? `<p class="muted" style="text-align:center">讀取較早的揪團中…</p>` : "")
+    : `<div class="empty">${pastLoading() ? "讀取中…" : "沒有紀錄"}</div>`;
   document.getElementById("upCount").textContent = up.length ? `(${up.length})` : "";
-  document.getElementById("pastCount").textContent = past.length ? `(${past.length})` : "";
+  document.getElementById("pastCount").textContent = past.length && pastLoaded() ? `(${past.length})` : "";
 
   for (const [k, v] of Object.entries(typed)) { const i = document.getElementById(k); if (i) i.value = v; }
   if (focusId?.startsWith("add-") || focusId?.startsWith("pickq-")) document.getElementById(focusId)?.focus();
@@ -1132,6 +1248,7 @@ function updateAdminUsers() {
   const list = S.users
     .filter((u) => !q || (u.displayName || "").toLowerCase().includes(q))
     .sort((a, b) => (b.role === "admin") - (a.role === "admin") || (a.displayName || "").localeCompare(b.displayName || "", "zh-Hant"));
+  if (!S.usersLoaded) { document.getElementById("userList").innerHTML = `<div class="empty">讀取中…</div>`; return; }
   document.getElementById("userList").innerHTML = list.length ? list.map((u) => {
     const self = u.id === S.uid;
     const seen = u.lastSeenAt?.toMillis ? `最近使用 ${fmtDate(u.lastSeenAt.toMillis())}` : "";
@@ -1326,6 +1443,7 @@ function traceLookup(code) {
   if (!box) return;
   code = code.toUpperCase().replace(/[^0-9A-Z]/g, "");
   if (code.length < 3) { box.innerHTML = ""; return; }
+  if (!S.usersLoaded) { box.innerHTML = `<div class="empty">讀取用戶中…</div>`; return; }
   const diff = (a, b) => { let n = Math.abs(a.length - b.length); for (let i = 0; i < Math.min(a.length, b.length); i++) if (a[i] !== b[i]) n++; return n; };
   const hits = S.users.filter((u) => u.wm).map((u) => ({ u, d: code.length === 4 ? diff(code, u.wm) : (u.wm.includes(code) ? 0 : 9) }))
     .filter((x) => x.d <= 1).sort((a, b) => a.d - b.d);
@@ -1382,7 +1500,7 @@ function statsForGroup(gid) {
     const me = rows.find((r) => r.uid === S.uid);
     if (!me) continue;
     for (const k of Object.keys(t)) t[k] += me[k];
-    list.push({ e, me, total: rows.length });
+    list.push({ e, me, total: rows.filter((r) => r.ranked).length });
   }
   list.sort((a, b) => b.e.start - a.e.start);
   return { t, list };
@@ -1395,7 +1513,7 @@ function updateStats() {
     ? S.groups.filter((g) => g.id === S.selGroup)
     : S.groups.filter((g) => (g.members || []).includes(S.uid) && g.active !== false);
   loadOldEvents(groups.map((g) => g.id));
-  const loading = groups.some((g) => S.oldEvents[g.id] === "loading");
+  const loading = groups.some((g) => S.oldEvents[g.id] === "loading") || pastLoading();
   const panels = groups.map((g) => ({ g, ...statsForGroup(g.id) })).filter((x) => x.list.length);
   if (!panels.length) {
     box.innerHTML = `<div class="empty">${MASCOT}${loading ? "讀取戰績中…" : "還沒有比賽紀錄<br><span class=\"muted\">參加「比賽模式」的場次後，戰績會出現在這裡</span>"}</div>`;
@@ -1409,15 +1527,15 @@ function updateStats() {
         <div class="tile big"><b>${rate}%</b><span>勝率</span></div>
         <div class="tile"><b>${t.w}-${t.l}</b><span>勝-負</span></div>
         <div class="tile"><b>${t.played}</b><span>場數</span></div>
-        <div class="tile"><b class="${t.pf - t.pa > 0 ? "pos" : ""}">${signed(t.pf - t.pa)}</b><span>分差</span></div>
+        <div class="tile"><b class="${t.pf - t.pa > 0 ? "pos" : ""}">${t.played ? signedAvg((t.pf - t.pa) / t.played) : "0"}</b><span>平均分差</span></div>
       </div>
-      <p class="muted" style="margin:0">總得分 ${t.pf}｜總失分 ${t.pa}｜共 ${list.length} 次比賽</p>
+      <p class="muted" style="margin:0">總得分 ${t.pf}｜總失分 ${t.pa}｜總分差 ${signed(t.pf - t.pa)}｜共 ${list.length} 次比賽</p>
       <div class="hist">
         ${list.map(({ e, me, total }) => `
           <button class="hrow" data-act="openMatch" data-id="${e.id}">
             <span class="hdate">${fmtDate(e.start)}</span>
             <span class="htitle">${esc(e.title || "匹克球揪團")}${e.match.status === "running" ? ` <span class="badge open">進行中</span>` : ""}</span>
-            <span class="hrank">${MEDAL[me.rank] || `第 ${me.rank} 名`}<small>／${total} 人</small></span>
+            <span class="hrank">${me.ranked ? `${MEDAL[me.rank] || `第 ${me.rank} 名`}<small>／${total} 人</small>` : `<small>場數不足</small>`}</span>
             <span class="hrec">${me.w}勝${me.l}負 <span class="${me.diff > 0 ? "pos" : "neg"}">${signed(me.diff)}</span></span>
           </button>`).join("")}
       </div>
@@ -1662,7 +1780,9 @@ function updateMatch() {
   if (S.mPickOpen) refreshMatchPickList();
 }
 
-// 排名：只算已完成的場次；勝率 → 分差 → 總得分（與 LINE「發布結果」相同）
+// 排名（2026-12-17 改版，與 LINE「發布結果」相同，見 functions/src/match.js standings）：
+//  只算已完成的場次；至少要打到「當天打最多場的人」的一半場數（無條件進位）才列入排名；
+//  排序：平均分差（分差 ÷ 場數）→ 勝率 → 總得分
 function standings(m) {
   const rows = new Map((m.players || []).map((p) => [p.uid, { uid: p.uid, name: p.name, manual: !!p.manual, out: !!p.out, played: 0, w: 0, l: 0, pf: 0, pa: 0 }]));
   for (const g of m.games || []) {
@@ -1677,26 +1797,42 @@ function standings(m) {
     }
   }
   const list = [...rows.values()].filter((r) => r.played > 0);
-  for (const r of list) { r.diff = r.pf - r.pa; r.rate = r.w / r.played; }
-  list.sort((x, y) => y.rate - x.rate || y.diff - x.diff || y.pf - x.pf);
+  const maxPlayed = list.reduce((mx, r) => Math.max(mx, r.played), 0);
+  const minGames = Math.ceil(maxPlayed / 2);
+  for (const r of list) {
+    r.diff = r.pf - r.pa;
+    r.rate = r.w / r.played;
+    r.avg = r.diff / r.played;
+    r.ranked = r.played >= minGames;
+  }
+  list.sort((x, y) => (y.ranked - x.ranked) || y.avg - x.avg || y.rate - x.rate || y.pf - x.pf || y.played - x.played);
+  let prev = null;
   list.forEach((r, i) => {
-    const p = list[i - 1];
-    r.rank = p && p.rate === r.rate && p.diff === r.diff && p.pf === r.pf ? p.rank : i + 1;
+    if (!r.ranked) { r.rank = null; return; }
+    r.rank = prev && prev.avg === r.avg && prev.rate === r.rate && prev.pf === r.pf ? prev.rank : i + 1;
+    prev = r;
   });
+  list.minGames = minGames;
   return list;
 }
 
 const MEDAL = { 1: "🥇", 2: "🥈", 3: "🥉" };
 const signed = (n) => (n > 0 ? `+${n}` : String(n));
+// 平均分差：一位小數，正數加「+」
+const signedAvg = (x) => (Math.abs(x) < 0.05 ? "0" : `${x > 0 ? "+" : ""}${x.toFixed(1)}`);
 function standingsHtml(m) {
   const rows = standings(m);
   if (!rows.length) return "";
+  const ranked = rows.filter((r) => r.ranked);
+  const unranked = rows.filter((r) => !r.ranked);
+  const row = (r) => `<div class="st-row ${r.uid === S.uid ? "me" : ""} ${r.rank && r.rank <= 3 ? "top" : ""} ${r.ranked ? "" : "unranked"}">
+      <span>${r.ranked ? MEDAL[r.rank] || r.rank : "—"}</span><span class="nm">${esc(r.name)}</span><span>${r.w}-${r.l}</span><span class="${r.avg > 0.04 ? "pos" : r.avg < -0.04 ? "neg" : ""}">${signedAvg(r.avg)}</span><span>${Math.round(r.rate * 100)}%</span><span>${r.pf}</span></div>`;
   return `<div class="panel stand">
     <b class="mtitle">${ic("people")}${m.status === "ended" ? "最終排名" : "目前排名"}</b>
-    <div class="st-row st-head"><span>名次</span><span>球員</span><span>勝-負</span><span>勝率</span><span>分差</span><span>得分</span></div>
-    ${rows.map((r) => `<div class="st-row ${r.uid === S.uid ? "me" : ""} ${r.rank <= 3 ? "top" : ""}">
-      <span>${MEDAL[r.rank] || r.rank}</span><span class="nm">${esc(r.name)}</span><span>${r.w}-${r.l}</span><span>${Math.round(r.rate * 100)}%</span><span class="${r.diff > 0 ? "pos" : r.diff < 0 ? "neg" : ""}">${signed(r.diff)}</span><span>${r.pf}</span></div>`).join("")}
-    <p class="muted" style="margin:6px 0 0">排名依序比較：勝率 → 分差 → 總得分</p>
+    <div class="st-row st-head"><span>名次</span><span>球員</span><span>勝-負</span><span>均差</span><span>勝率</span><span>得分</span></div>
+    ${ranked.map(row).join("")}
+    ${unranked.length ? `<div class="st-sub">場數不足（少於 ${rows.minGames} 場），不列入排名</div>${unranked.map(row).join("")}` : ""}
+    <p class="muted" style="margin:6px 0 0">排名依序比較：平均分差（每場平均贏幾分）→ 勝率 → 總得分。至少要打到當天最多場數的一半（${rows.minGames} 場）才列入排名。</p>
   </div>`;
 }
 
@@ -1865,8 +2001,10 @@ $app.addEventListener("click", async (e) => {
       document.getElementById("upList").classList.toggle("hidden", S.manageSub !== "up");
       document.getElementById("pastList").classList.toggle("hidden", S.manageSub !== "past");
       document.getElementById("pastHint").classList.toggle("hidden", S.manageSub !== "past");
+      if (needsPast()) ensurePast(); // 已結束的揪團：切過來才讀
       break;
     }
+    case "showMyPast": S.showMyPast = true; ensurePast(); UPDATE.my(); break;
     case "calPrev": S.calMonth = new Date(S.calMonth.getFullYear(), S.calMonth.getMonth() - 1, 1); updateCalendar(); break;
     case "calNext": S.calMonth = new Date(S.calMonth.getFullYear(), S.calMonth.getMonth() + 1, 1); updateCalendar(); break;
     case "calDay": S.calSel = el.dataset.day; updateCalendar(); break;

@@ -311,3 +311,7 @@ button.match-btn.live { background: #FFF3E3; border-color: #FFAE5C; }
 .picker .member { display: flex; align-items: center; gap: 6px; padding: 6px 8px; font-size: 13px; text-align: left; border: 1px solid var(--line); border-radius: 10px; background: #FFFDF7; }
 .picker .member img { width: 22px; height: 22px; border-radius: 50%; object-fit: cover; flex-shrink: 0; }
 .picker .member span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 排名：場數不足的人 */
+.st-sub { font-size: 12px; color: var(--muted); padding: 8px 4px 2px; border-top: 1px solid var(--line); margin-top: 4px; }
+.st-row.unranked { color: var(--muted); font-weight: 400; }
+.st-row.unranked .pos, .st-row.unranked .neg { color: var(--muted); font-weight: 400; }

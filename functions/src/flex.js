@@ -404,19 +404,28 @@ function summaryBubble(ev, m, rows, liffId, iconUrl) {
   const cell = (t, flex, opts = {}) => text(t, { size: "md", flex, wrap: false, ...opts });
   const head = {
     type: "box", layout: "horizontal", spacing: "sm",
-    contents: [cell("名次", 2, { color: GRAY, size: "xs" }), cell("球員", 6, { color: GRAY, size: "xs" }), cell("勝-負", 3, { color: GRAY, size: "xs", align: "center" }), cell("分差", 3, { color: GRAY, size: "xs", align: "end" })],
+    contents: [cell("名次", 2, { color: GRAY, size: "xs" }), cell("球員", 6, { color: GRAY, size: "xs" }), cell("勝-負", 3, { color: GRAY, size: "xs", align: "center" }), cell("均差", 3, { color: GRAY, size: "xs", align: "end" })],
   };
+  // 平均分差：一位小數，正數加「+」
+  const avgText = (x) => (Math.abs(x) < 0.05 ? "0" : `${x > 0 ? "+" : ""}${x.toFixed(1)}`);
   const shown = rows.slice(0, 20);
   const body = [];
+  let subShown = false;
   shown.forEach((r, i) => {
-    if (i) body.push({ type: "separator", color: LINE_GRAY });
+    if (!r.ranked && !subShown) {
+      subShown = true;
+      body.push(text(`場數不足（少於 ${rows.minGames} 場），不列入排名`, { size: "xs", color: GRAY, margin: "md" }));
+    } else if (i) {
+      body.push({ type: "separator", color: LINE_GRAY });
+    }
+    const top = r.ranked && r.rank <= 3;
     body.push({
       type: "box", layout: "horizontal", spacing: "sm", paddingTop: "8px", paddingBottom: "8px", alignItems: "center",
       contents: [
-        cell(MEDAL[r.rank] || String(r.rank), 2, { weight: "bold", size: r.rank <= 3 ? "lg" : "md", color: r.rank <= 3 ? ORANGE : NAVY }),
-        cell(r.name, 6, { weight: "bold", wrap: true }),
-        cell(`${r.w}-${r.l}`, 3, { align: "center" }),
-        cell(r.diff > 0 ? `+${r.diff}` : String(r.diff), 3, { align: "end", weight: "bold", color: r.diff > 0 ? ORANGE : r.diff < 0 ? GRAY : NAVY }),
+        cell(r.ranked ? MEDAL[r.rank] || String(r.rank) : "—", 2, { weight: "bold", size: top ? "lg" : "md", color: !r.ranked ? GRAY : top ? ORANGE : NAVY }),
+        cell(r.name, 6, { weight: r.ranked ? "bold" : "regular", wrap: true, color: r.ranked ? NAVY : GRAY }),
+        cell(`${r.w}-${r.l}`, 3, { align: "center", color: r.ranked ? NAVY : GRAY }),
+        cell(avgText(r.avg), 3, { align: "end", weight: "bold", color: !r.ranked ? GRAY : r.avg > 0.04 ? ORANGE : r.avg < -0.04 ? GRAY : NAVY }),
       ],
     });
   });
@@ -426,7 +435,7 @@ function summaryBubble(ev, m, rows, liffId, iconUrl) {
     size: "mega",
     header: resultHeader("球敘總結", `${ev.title || "匹克球揪團"}｜${FORMAT_NAME[m.format]}｜${rows.length} 人｜${done} 場`, iconUrl),
     body: { type: "box", layout: "vertical", spacing: "none", contents: [head, { type: "separator", color: NAVY, margin: "sm" }, ...(body.length ? body : [text("沒有完成的場次", { size: "md", color: GRAY })]),
-      text("排名：勝率 → 分差 → 總得分", { size: "xs", color: GRAY, margin: "lg" })] },
+      text(`排名：平均分差（每場平均贏幾分）→ 勝率 → 總得分；至少要打 ${rows.minGames} 場（當天最多場數的一半）`, { size: "xs", color: GRAY, margin: "lg", wrap: true })] },
     footer: resultFooter(liffId, ev.id),
   };
 }
